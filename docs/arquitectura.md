@@ -235,11 +235,23 @@ una alerta.
 
 ## Observabilidad
 
+Todo sale de los logs. La API y el sincronizador escriben líneas JSON, Azure
+Monitor las recoge, y sobre ellas se hacen los paneles y las alertas. En local
+se leen los logs directamente.
+
+| Pregunta | Qué se mide | Alerta |
+|---|---|---|
+| ¿Funciona la API? | Peticiones, errores y latencia | Muchos errores 5xx durante unos minutos |
+| ¿Están al día los datos? | Última pasada buena, ventanas descargadas y fallidas | Dos días sin una pasada buena, o la clave no vale |
+| ¿Protegemos a AEMET? | Llamadas a AEMET y peticiones de clientes, en la misma gráfica | Ninguna |
+
+Qué se registra:
+
 - Logs en JSON por la salida estándar. La clave de AEMET no aparece nunca.
   - **Petición:** `request_id`, parámetros, código, duración, filas devueltas y
     si faltaba algo por cargar.
-  - **Pasada del sincronizador:** inicio, fin, ventanas pendientes, descargadas
-    y fallidas.
+  - **Pasada del sincronizador:** inicio, fin, si terminó bien, ventanas
+    pendientes, descargadas y fallidas.
   - **Descarga:** fuente, estación, ventana, código, duración, intento y filas.
   - **Corrección:** si AEMET cambia o deja de mandar medidas ya guardadas, una
     línea por ventana con cuántas filas son y un ejemplo. En los cambios, con el
@@ -297,15 +309,13 @@ se hicieron y para cuándo son, y necesitan otra tabla.
 | Caché en la API | Descartada | Postgres ya es nuestra copia de AEMET. Se revisa si al medir la agregación sale lenta |
 | Sincronizador siempre encendido que duerme entre pasadas | Descartada | Obliga a distinguir si duerme o se ha colgado, y a tenerlo encendido todo el día |
 | Azure Functions para el sincronizador | Descartada | Pide adaptar el código y otro entorno en local. El job usa la misma imagen que la API |
-| Trazas | Más adelante | Para la entrega bastan logs y métricas |
+| OpenTelemetry con Application Insights | Más adelante | Da métricas casi al momento y trazas, a cambio de más dependencias. Compensa con más servicios que seguir o con tanto tráfico que guardar una línea por petición salga caro |
 
 Lo que perdemos: solo se sirve lo que está configurado para cargarse, y en el
 primer arranque hay que esperar unos minutos a tener todo el histórico.
 
 ## Abierto
 
-- Observabilidad: qué métricas se miden, dónde se ven y qué dispara una alerta.
-  Una es el tiempo desde la última pasada buena del sincronizador.
 - Front y tráfico sintético: qué enseñan y cómo se hacen.
 - Quién puede entrar en la API desplegada y si hay límite por cliente.
 - Si un tramo sin ninguna fila sale con nulos o no sale.
