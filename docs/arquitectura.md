@@ -1,229 +1,202 @@
-# Arquitectura del servicio de datos meteorológicos (AEMET)
+# Arquitectura del servicio de datos meteorológicos
 
-20 dic 2026 · @David Häggström Pérez-Flecha
+21 dic 2026 · David Häggström Pérez-Flecha
 
-## Contexto y objetivos
+El servicio guarda en Postgres las medidas de las estaciones antárticas de
+AEMET y las sirve por una API. Un proceso aparte, el sincronizador, consulta
+AEMET cada cierto tiempo y guarda lo que falta. La API solo lee de Postgres.
 
-El servicio expone datos históricos de las estaciones antárticas de AEMET a equipos internos, traders incluidos, sin sobrecargar la API de AEMET. Los consumidores harán muchas peticiones repetidas al día, mientras AEMET publica datos nuevos aproximadamente cada hora, con un retraso de alrededor de 1 h.
+```
+AEMET → sincronizador (1) → Postgres → API (N réplicas) → clientes
+```
 
-Objetivos de diseño:
+El tráfico de los clientes nunca llega a AEMET. Si AEMET se cae, la API sigue
+respondiendo con lo guardado.
 
-- **Disponibilidad**: responder aunque AEMET esté lenta, limitada o caída.
-- **Protección de la fuente**: el número de llamadas a AEMET depende de los datos que cambian, no del tráfico de clientes.
-- **Corrección temporal**: agregación en Europe/Madrid, correcta en los días de cambio de hora e independiente de la zona horaria del servidor.
-- **Escalabilidad**: la API crece en horizontal sin multiplicar la carga sobre AEMET.
+Entregamos una fuente, la Antártida. El diseño admite más estaciones, otros
+datasets de AEMET y otros proveedores.
 
-## Visión general
+## Lo que sabemos de la fuente
 
-El sistema tiene tres piezas propias (API, ingesta y Postgres) y una externa, AEMET. La regla de fondo: la ingesta es lo único que habla con AEMET y lo único que escribe datos; la API solo lee y encola.
+Medido el 2026-12-21. Detalle en `cadencia-aemet.md`.
 
-*Diagram: Solo la ingesta habla con AEMET; la API lee y encola en Postgres (arquitectura · 4 componentes, Postgres en el centro)*
+- El endpoint devuelve una fila cada 10 minutos por estación, en UTC.
+- AEMET lo actualiza una vez al año, según su documentación. El último dato es
+  del 2026-03-13. El enunciado habla de varias veces al día.
+- Un mes es el rango máximo por llamada. Tarda alrededor de 1 s.
+- El límite es de 40 conexiones por minuto y usuario (FAQ de AEMET OpenData,
+  punto 3.5). Cada descarga son dos peticiones. Suponemos que cuentan las dos,
+  así que el tope son 20 descargas por minuto.
+- Las estaciones con temperatura, presión y viento son `89064` (Juan Carlos I)
+  y `89070` (Gabriel de Castilla). Los otros dos identificadores del endpoint,
+  `89064R` y `89064RA`, son de radiación.
 
-Postgres\
-Traders y equipos · peticiones repetidas\
-API (FastAPI) · N réplicas, sin estado · valida, trocea, agrega · espera NOTIFY o timeout\
-Observaciones · crudas, cada 10 min, UTC\
-Cobertura y frescura · fetched\_at, stale\_after\
-Estado de publicación · último fhora por estación\
-Cola de trabajos · 1 trabajo activo por trozo\
-Ingesta (worker) · 1 instancia, lease y token · rate limit y backoff · circuit breaker\
-AEMET · rate limit fijo\
-HTTP\
-lee\
-encola\
-NOTIFY\
-escribe\
-reclama\
-descarga
+## Datos
 
-La API y la ingesta no se comunican directamente: todo pasa por Postgres, que guarda los datos, su frescura, el estado de publicación y la cola. Así la API escala en horizontal mientras las llamadas a AEMET dependen solo de los datos que caducan.
+**Observaciones.** Una fila por medida, con el mayor detalle que da la fuente y
+sin agregar.
 
-## Flujo de una petición
+| Campo | Contenido |
+|---|---|
+| `provider`, `dataset` | De dónde sale, por ejemplo `aemet` y `antartida` |
+| `station_id` | Identificador de la estación en su proveedor |
+| `observed_at` | Instante de la medida, en UTC |
+| `temperature`, `pressure`, `wind_speed` | °C, hPa y m/s. Admiten nulo |
+| `raw` | La fila original completa, en JSONB |
 
-Cada petición se resuelve por trozos de estación + día UTC. La mayoría se sirve solo desde la DB; la ingesta solo interviene para los trozos caducados o ausentes.
+La clave es `provider`, `dataset`, `station_id` y `observed_at`. `raw` permite
+añadir otro campo sin volver a descargar el histórico.
 
-1. **Validar** `start < end`, rango máximo, estaciones conocidas, `fields` y `aggregation`. Si falla: `422`.
-2. **Normalizar**: `start` y `end` sin offset se interpretan en Europe/Madrid y se pasan a UTC. Los nombres de estación se traducen a identificadores de AEMET.
-3. **Trocear** el rango en trozos de estación + día UTC. El troceo en UTC no se ve afectado por el cambio de hora.
-4. **Comprobar la frescura de cada trozo**, todos a la vez:
-   - Fresco: se usa.
-   - Caducado o ausente: se pide a la ingesta a través de su cliente y se espera el aviso de terminado o el timeout.
-   - Si la renovación falla o se agota el timeout: se usa el dato guardado, marcado como antiguo.
-5. **Trozos sin ningún dato**: si no hay nada que servir, `503` con `Retry-After`. Si faltan solo algunos, respuesta parcial que los indica.
-6. **Leer de la DB** las observaciones del rango exacto y solo los campos pedidos.
-7. **Agregar** en Europe/Madrid por estación y cubo (hora, día o mes). El DST solo se trata aquí.
-8. **Responder** con los datos y los metadatos de frescura: `fetched_at`, último `datetime` disponible, marca de dato antiguo y trozos que faltan.
-9. **Registrar un resumen**: trozos frescos, renovados, antiguos y ausentes, y el tiempo total.
+**Cobertura.** Una fila por ventana consultada: la fuente, la estación, el
+inicio y el fin, cuándo se consultó y si llegó completa. Con ella el
+sincronizador sabe qué falta, y la API distingue «AEMET no tiene datos» de
+«todavía no lo hemos cargado».
 
-La API deja de esperar a la ingesta por dos motivos: el trabajo termina (bien o mal), lo que detecta por `NOTIFY` o por la comprobación periódica de respaldo, o se agota su propio timeout. Si la espera estimada (trozos por delante ÷ ritmo de AEMET) ya supera el timeout, responde al momento sin esperar.
+## Sincronizador
 
-## Política de frescura
+Se ejecuta al arrancar y después una vez al día. En cada pasada pregunta a cada
+fuente qué le falta y lo descarga.
 
-La DB no es una caché: es la copia persistente de AEMET. La política de frescura solo decide cuándo volver a descargar un trozo, porque hay datos nuevos o porque pueden haberse corregido. AEMET es la fuente de verdad: los datos no se validan, se sustituyen por su última versión.
+Una fuente implementa dos funciones:
 
-| Trozo | Cuándo caduca | Motivo |
-| --- | --- | --- |
-| Hoy y ayer | En la próxima publicación esperada, menos un margen | AEMET publica cada hora aproximadamente, con 1 h de retraso; ayer se incluye por los datos que llegan pasada la medianoche |
-| De 2 a 30 días | 1 día después de descargarse | Ya no llegan datos nuevos, pero pueden corregirse |
-| Más de 30 días | Estable, con revalidación larga | Se ajusta con el log de correcciones detectadas |
-| Vacío o con huecos y antiguo | Revalidación semanal | Puede ser una caída real o datos que llegaron tarde |
-| Fechas futuras | No se piden a AEMET | El `end` se recorta a la hora actual |
+- `pendientes(cobertura, ahora)` devuelve la lista de ventanas por descargar.
+  No llama a AEMET.
+- `descargar(ventana)` pide esa ventana y devuelve las observaciones en nuestro
+  formato.
 
-**TTL ligado a la publicación esperada** (hoy y ayer):
+También declara su resolución. El sincronizador se ocupa de lo común: el ritmo
+de llamadas, los reintentos, guardar y los logs.
 
-1. Al descargar, si el `fhora` más reciente es posterior al guardado, se registra `last_publish_detected_at`.
-2. `stale_after = last_publish_detected_at + intervalo esperado (1 h) − margen`.
-3. Si el TTL vence y la descarga no trae nada nuevo, se entra en la ventana de espera: TTL de 5 min hasta que lleguen datos.
-4. Si el retraso supera 2 h, TTL de 15-30 min y aviso en el log.
+### La Antártida
 
-Si AEMET publica siempre al mismo minuto de cada hora, el TTL se simplifica a «hasta la próxima hh:mm más un margen», sin estado.
+Una ventana es una estación y un mes en UTC. Se carga desde enero de 2024 y se
+empieza por lo más reciente.
 
-**Al renovar**: si los datos no cambian, solo se actualiza `fetched_at`. Si cambian, se actualizan las filas y se registra la corrección en el log.
+| Mes | Se vuelve a consultar |
+|---|---|
+| Sin consultar | En la siguiente pasada |
+| Incompleto o vacío | Al día siguiente |
+| Completo | A los 30 días, por si AEMET corrige algo |
 
-Toda la lógica vive en una función pura, `stale_after_for(chunk, now, publication_state)`, con los umbrales en la configuración. El resto del código solo compara `now > stale_after`. El dato más reciente tendrá de 1 a 2 h de antigüedad: es una propiedad de la fuente, no del servicio.
+Un mes está completo si tiene una fila por cada 10 minutos. Con los datos de
+hoy son unas 20 descargas al día.
 
-## Cola de ingesta en Postgres
+### Sin cola
 
-La cola es una tabla de Postgres: cada fila es un encargo de «renovar el trozo X». La propia DB garantiza la deduplicación y la atomicidad, sin infraestructura adicional. No hay comunicación directa entre la API y la ingesta: la API usa un cliente de la ingesta (`request_chunks`, `wait_for`) cuyo transporte actual es esta tabla. Cambiar a HTTP o a Service Bus no afectaría a la API.
+La lista de pendientes vive en memoria. Las observaciones y su cobertura se
+guardan en la misma transacción. Si el proceso muere a medias, al arrancar
+vuelve a calcular la lista y sigue por donde iba.
 
-**Estados**: pendiente → en curso → hecho o fallido. Cada trabajo guarda los intentos, un «no antes de» y su lease.
+### Una sola instancia
 
-**Encolar (API)**
+El sincronizador toma un advisory lock de Postgres al arrancar, y una segunda
+instancia espera. Escribe por la misma conexión que tiene el lock: si la pierde,
+no puede guardar. Necesita conexión directa, sin PgBouncer en modo transacción.
 
-- Regla de deduplicación: como mucho un trabajo activo (pendiente o en curso) por trozo, impuesta por un índice único parcial. Si dos réplicas encolan el mismo trozo, una lo crea y ambas esperan ese trabajo. Esto es el coalescing.
-- Al terminar el trabajo, la regla deja de aplicarse y el trozo puede volver a encolarse.
+### Fallos de AEMET
 
-**Reclamar (worker)**
+Un fallo nunca borra ni pisa lo guardado.
 
-- El worker toma el trabajo disponible más prioritario y lo pasa a «en curso» de forma atómica, sin que dos workers puedan coger el mismo (`FOR UPDATE SKIP LOCKED`).
-- Son trabajos disponibles los pendientes y los en curso con el lease caducado. Así el propio worker recupera los trabajos abandonados, sin un componente aparte.
+| Fallo | Qué hace |
+|---|---|
+| Timeout, error de red, 5xx o JSON inválido | Reintenta con espera creciente y aleatoria. Tras varios intentos deja la ventana para la siguiente pasada |
+| 429 | Pausa todas las llamadas a ese proveedor |
+| 401 o 403 | Para y registra un error grave: la clave no vale |
+| «No hay datos» (HTTP 200 con `estado` 404) | No es un fallo. Guarda la ventana como vacía |
+| Mes vacío del que ya había datos | Conserva los datos y lo registra en el log |
 
-**Procesar**
+## API
 
-1. Volver a comprobar la frescura del trozo. Si otro trabajo lo acaba de renovar, se marca como hecho sin llamar a AEMET. Esto elimina las carreras entre la decisión de la API y la ejecución del worker.
-2. Descargar de AEMET aplicando el rate limit (el worker es el único cliente de AEMET).
-3. Guardar los datos y marcar el trabajo como hecho en la misma transacción.
-4. Avisar con `NOTIFY`, tanto si termina bien como si falla.
+Un endpoint en FastAPI con `start`, `end`, `station`, `aggregation` y `fields`.
 
-**Lease y token**
+1. Valida los parámetros. Si algo falla, responde `422`.
+2. Pasa las fechas a UTC. Sin offset son hora de Madrid.
+3. Lee de Postgres y agrega.
+4. Responde con las fechas en hora de Madrid, con offset. Indica qué parte del
+   rango falta por cargar y hasta cuándo hay datos.
 
-- El lease solo existe mientras el trabajo está en curso y el worker lo renueva periódicamente (heartbeat). Dura un poco más que el procesamiento de un trozo, igual para cualquier trozo.
-- Al recuperar un trabajo con el lease caducado, se suma un intento. Tras N intentos pasa a fallido, lo que evita el bucle de un *poison job*.
-- Cada reclamación asigna un token nuevo (*fencing token*). Un worker que despierta tras quedarse colgado no puede marcar el trabajo ni escribir datos con un token caducado.
-- La API no consulta el lease: solo espera el `NOTIFY` o su timeout.
+| Caso | Respuesta |
+|---|---|
+| Estación desconocida | `422` con la lista de estaciones |
+| Agregación más fina que la resolución de la fuente | `422` |
+| `aggregation=none` con más de un mes | `422`: un año son unas 52.000 filas por estación |
+| Falta por cargar una parte del rango | `200` con lo que hay, y lo que falta |
+| Falta por cargar todo el rango | `503` con `Retry-After` |
+| AEMET no tiene datos en ese rango | `200` |
 
-**Limpieza**
+### Agregación
 
-- Los trabajos hechos se borran.
-- Los fallidos se conservan mientras dure su «no reintentar antes de», para que la API no vuelva a encolar un trozo que acaba de fallar.
+Se hace en Postgres. Para la media mensual de un año, la base devuelve 12 filas
+y la API no carga 52.000 en memoria.
 
-**Vigilancia**: el worker vigila la cola; la infraestructura vigila al worker (reinicio automático); la métrica de antigüedad del pendiente más viejo vigila que todo funcione.
-
-## Gestión de fallos de AEMET
-
-El worker clasifica cada fallo y lo trata según su tipo. Un fallo nunca sobrescribe datos buenos: si había datos, se conservan y la API los sirve marcados como antiguos.
-
-| Tipo | Ejemplos | Qué hace el worker |
-| --- | --- | --- |
-| Pasajero | Timeout, error de conexión, 5xx | Vuelve a pendiente con backoff exponencial y jitter; suma un intento; tras N intentos, fallido |
-| Rate limit | 429 | No cuenta como intento; pausa todo el worker según `Retry-After`, porque el límite es de la clave |
-| Permanente de configuración | 401, 403 | No reintenta; para el worker y registra un error grave que requiere intervención |
-| Permanente de petición | 400, estación o fecha inválidas | Fallido directamente: es un bug propio |
-| Respuesta mal formada | JSON inválido, campos inesperados | Fallido, con un extracto de la respuesta en el log |
-| No es fallo | «No hay datos para ese rango» | Se guarda el trozo vacío y el trabajo se da por hecho |
-
-**Circuit breaker**: si fallan muchos trabajos seguidos, el worker deja de llamar a AEMET durante un tiempo. Los trabajos esperan en la cola. Después prueba con una sola llamada: si va bien, reanuda; si no, vuelve a esperar.
-
-**Reglas comunes**
-
-- Fallo parcial es fallo total: si el primer paso de AEMET funciona y el segundo falla, no se guarda nada.
-- El worker hace `NOTIFY` también en los fallos, para que la API deje de esperar y sirva el dato antiguo, una respuesta parcial o un `503`.
-- Un trozo fallido no bloquea la cola: la deduplicación solo afecta a los trabajos activos.
-
-## Escalado y backpressure
-
-AEMET es el recurso fijo: una clave con un rate limit que no escala. El diseño permite que todo lo demás crezca sin que crezcan las llamadas a AEMET.
-
-| Componente | Cómo escala | Por qué |
-| --- | --- | --- |
-| API | Horizontal, N réplicas detrás de un balanceador | No guarda estado propio; la mayoría de peticiones solo leen la DB |
-| Ingesta | Una sola instancia | Su ritmo lo marca AEMET, no la CPU; ser el único cliente de AEMET hace innecesario coordinar el rate limit |
-| Postgres | Vertical; pool de conexiones (PgBouncer) y réplicas de lectura si hace falta | El volumen es pequeño; el primer límite con muchas réplicas son las conexiones |
-
-**La carga de la ingesta depende de los datos, no del tráfico.** Gracias a la deduplicación, miles de peticiones sobre el día de hoy generan una descarga por estación en cada publicación de AEMET. El tamaño de la cola está acotado por el número de trozos caducados distintos, no por el número de peticiones.
-
-**Backpressure.** El único caso que satura la ingesta son las descargas históricas grandes que nadie había pedido antes. Medidas, de fuera hacia dentro:
-
-1. Máximo de trozos por petición; si se supera, `422`.
-2. Prioridad: los trozos recientes pasan por delante de los históricos.
-3. Cola con tamaño máximo: por encima del umbral, `503` con `Retry-After` estimado (pendientes ÷ ritmo de AEMET), con umbrales distintos por prioridad.
-4. Límite de peticiones esperando por réplica (semáforo); el exceso recibe `503` al momento.
-5. Timeouts acotados: si se agotan, se sirve lo que haya, marcado como antiguo o parcial.
-6. Opcional: límite por cliente.
-
-Para descargas realmente grandes, las alternativas son el patrón asíncrono (`202 Accepted` y consulta posterior) o un backfill lanzado a mano con baja prioridad.
-
-**Estado compartido.** La frescura, el estado de publicación y la cola viven en Postgres, no en memoria, así que todas las réplicas ven lo mismo. Postgres es la pieza central y el único punto de fallo; su alta disponibilidad depende del servicio gestionado.
+Los tramos siguen la hora de Madrid: un día puede durar 23, 24 o 25 horas, y la
+hora repetida de octubre son dos tramos con distinto offset. La media ignora los
+nulos. El resultado no depende de la zona horaria del servidor.
 
 ## Observabilidad
 
-Dos métricas resumen la salud del sistema: el retraso de los datos por estación (ahora menos el último `fhora`), que dice si los traders tienen datos actuales, y la antigüedad del pendiente más viejo de la cola, que dice si la ingesta funciona.
-
-**Logs estructurados (JSON)**
-
-- Un `request_id` por petición, guardado también en la fila del trabajo, para enlazar los logs de la ingesta con la petición que los originó.
-- Campos fijos: `station`, `chunk_day`, `job_id`, `attempt`.
-- Eventos de la API: resumen de cada petición, rechazos por backpressure y timeouts.
-- Eventos de la cola: encolado o deduplicado, reclamado, hecho, fallido y recuperado por lease caducado.
-- Eventos de AEMET: cada llamada con código, latencia e intento; 429; cambios del circuit breaker; 401 como error grave.
-- Eventos de datos: publicaciones detectadas, correcciones detectadas y escrituras rechazadas por el token.
-- Nunca la clave de AEMET.
-
-**Métricas (`/metrics`, Prometheus)**
-
-| Ámbito | Métricas |
-| --- | --- |
-| Negocio | Retraso de los datos por estación |
-| API | Peticiones por código y latencia; resultado de frescura por trozo; espera a la ingesta; timeouts y `503` |
-| Cola | Pendientes por prioridad; en curso; fallidos; leases recuperados; antigüedad del pendiente más viejo |
-| AEMET | Llamadas por código; latencia; 429; estado del circuit breaker |
-
-**Health checks**
-
+- Logs en JSON. Cada petición lleva un `request_id`. Cada descarga registra
+  fuente, estación, ventana, código, duración, intento y filas. La clave de
+  AEMET no aparece nunca.
 - `/health/live`: el proceso está vivo.
-- `/health/ready`: la DB responde. No depende de AEMET: si dependiera, una caída de AEMET sacaría la API de servicio y dejaría de servir hasta los datos ya guardados.
+- `/health/ready`: Postgres responde. No mira AEMET, porque la API funciona sin
+  ella.
 
-**Alertas**: pendiente más viejo por encima de X minutos; retraso de los datos de más de 3 h; circuit breaker abierto más de N minutos; cualquier 401 de AEMET; tasa de trabajos fallidos por encima de un umbral.
+## Tests
 
-**Trazas**: con OpenTelemetry, propagando el contexto en la fila del trabajo. Para la prueba basta el `request_id`.
+La hora actual siempre entra como parámetro.
 
-## Estrategia de tests
+| Qué | Con qué |
+|---|---|
+| Ejemplos de cambio de hora del enunciado, nulos y tramos | Postgres real |
+| El mismo resultado con el servidor en UTC, Madrid y Tokio | Postgres real |
+| Qué ventanas están pendientes | Función pura |
+| Traducción de AEMET y cada tipo de fallo | HTTP simulado con respuestas reales grabadas |
+| Caída a medias: ni datos sin cobertura ni cobertura sin datos | Postgres real |
+| Peticiones a la API con AEMET caída | API y Postgres reales |
 
-La estrategia es una pirámide: muchos tests rápidos de funciones puras y pocos de extremo a extremo. El principio que lo hace posible: la hora actual siempre se pasa como parámetro, nunca se lee dentro del código, ni en Python ni con `now()` en SQL.
+Los cambios de hora de 2026 se prueban con datos inventados, porque AEMET no
+tiene esas fechas. No se llama a la AEMET real en los tests automáticos.
 
-| Nivel | Qué cubre | Con qué |
-| --- | --- | --- |
-| Unitarios | Zonas horarias (offset, ambiguas, inexistentes); agregación con los ejemplos de DST del enunciado; media con nulos y cubo vacío; mapeo de campos; troceo; política de frescura; backoff; circuit breaker; estimación de `Retry-After` | Funciones puras; Hypothesis para propiedades de los cubos (cada medición en un solo cubo, sin huecos, días de 23, 24 o 25 h) |
-| Cliente de AEMET | Flujo en dos pasos, codificación, «no hay datos», 429 con `Retry-After`, 5xx, timeout, JSON mal formado, 401, y su clasificación | HTTP simulado con `respx` y respuestas reales grabadas, sin la clave |
-| Integración con Postgres | Deduplicación concurrente; reclamación atómica; lease caducado y poison job; token de lease; transacción ante fallos; upsert sin cambios; `NOTIFY` | Postgres real (testcontainers o docker-compose) |
-| Extremo a extremo | Segunda petición igual → 0 llamadas a AEMET; 50 simultáneas → 1 llamada; AEMET caída → dato antiguo marcado o `503`; `422`; cola llena → `503` | API, worker y Postgres reales; AEMET simulada |
-| Zona horaria del servidor | Toda la suite con `TZ` = UTC, Europe/Madrid y Asia/Tokyo | Matriz en la CI |
+## Cómo crece
 
-No se llama a la AEMET real en la CI, por inestable y por necesitar la clave; como mucho, un smoke test manual marcado aparte. Con poco tiempo, la prioridad son los tests de DST del enunciado, los de la cola contra Postgres y los de «N peticiones → 1 llamada a AEMET».
+| Si crece | Qué se hace |
+|---|---|
+| El tráfico | Más réplicas de la API |
+| Las estaciones de una fuente | Configuración |
+| Las fuentes | Otra implementación de las dos funciones |
+| Los proveedores | Lo mismo, con su clave y su límite. Un sincronizador por proveedor si uno solo no da abasto |
+| El volumen | Partir la tabla de observaciones por fechas |
 
-## Decisiones descartadas y mejoras futuras
+Hemos comprobado que otras dos fuentes de AEMET caben en la misma interfaz:
+
+| Fuente | Resolución | Histórico | Una ventana |
+|---|---|---|---|
+| Convencional | 1 h | Solo las últimas 12 h | Todas las estaciones, lo último |
+| Climatología diaria | 1 día | Décadas | Todas las estaciones, 15 días |
+
+La climatología diaria no da la presión media, solo la máxima y la mínima. Ahí
+`pressure` sería nulo.
+
+Las previsiones no caben en la tabla de observaciones. Tienen dos fechas, cuándo
+se hicieron y para cuándo son, y necesitan otra tabla.
+
+## Decisiones
 
 | Opción | Decisión | Motivo |
-| --- | --- | --- |
-| SQLite | Descartada | Aguanta el volumen, pero es un archivo local: no admite varias réplicas ni un worker separado |
-| Azure Service Bus como cola | Descartada por ahora | Deduplica por ventana de tiempo, no por trabajo activo: un trozo que vuelve a caducar dentro de la ventana se descartaría. Alternativa si el volumen crece o es el estándar de la empresa |
-| Azure Storage Queues | Descartada | No deduplica |
-| Llamada directa de la API a la ingesta (HTTP) | Descartada | Añade dependencia en ejecución y un salto de red; la encapsulación se consigue con el cliente de la ingesta |
-| Scheduler de refresco preventivo | Descartado | El TTL ligado a la publicación esperada ya renueva a tiempo los datos recientes |
-| Refresh-ahead al leer | Descartado | Con coalescing y publicación horaria, el beneficio es marginal |
-| XFetch (caducidad probabilística) | Descartado | Útil con refrescos sin coordinación; aquí coordina la cola |
-| Caché de respuestas agregadas (Redis) | Mejora futura | Solo si la agregación llega a costar CPU; obliga a invalidarla al recibir datos nuevos |
-| Patrón asíncrono `202` y backfill | Mejora futura | Para descargas históricas muy grandes |
-| Trazas con OpenTelemetry | Mejora futura | El `request_id` basta para la prueba |
+|---|---|---|
+| Pedir a AEMET lo que falte durante la petición | Descartada | Ata la respuesta a AEMET y obliga a coordinar el límite entre réplicas. Tendría sentido en una fuente enorme de la que casi nadie pide nada |
+| Cola de trabajos con lease, heartbeat y fencing token | Descartada | Solo hay un consumidor y la lista se recalcula. Haría falta con varios procesos repartiéndose descargas, o con encargos que no salgan de los datos |
+| SQLite | Descartada | Es un fichero local y no admite varias réplicas |
+| Redis para respuestas agregadas | Más adelante | Solo si agregar llega a costar |
+| Métricas y trazas | Más adelante | Para la entrega bastan los logs |
 
-**Pendiente de definir**: valores de timeout de la API, duración y renovación del lease, máximo de intentos, umbrales de backpressure y rango máximo por petición; seguridad (autenticación interna y Key Vault); despliegue (Container Apps, Postgres gestionado, migraciones); alta disponibilidad de Postgres; apagado ordenado; retención de datos; versionado de la API.
+Lo que perdemos: solo se sirve lo que está configurado para cargarse, y en el
+primer arranque hay que esperar unos minutos a tener todo el histórico.
+
+## Queda para el contrato
+
+- Si un tramo sin ninguna fila sale con nulos o no sale.
+- Si `end` está incluido en el rango.
+- Qué responder cuando piden fechas anteriores a enero de 2024.
+- Número de reintentos, esperas y timeouts.
