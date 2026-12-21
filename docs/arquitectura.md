@@ -56,23 +56,48 @@ sincronizador sabe qué falta, y la API distingue «AEMET no tiene datos» de
 
 ## Sincronizador
 
-Se ejecuta al arrancar y después una vez al día. En cada pasada pregunta a cada
-fuente qué le falta y lo descarga.
+Es el único que llama a AEMET y el único que escribe en Postgres. Hace una
+pasada al arrancar y otra cada día. Él mismo se despierta: el proceso sigue vivo
+y duerme entre pasadas, así que no hace falta un programador externo.
+
+### Una pasada
+
+`sync.py` llama a los demás. La fuente y Postgres no se conocen.
+
+```
+sync.py → store.py             1. qué hay consultado
+sync.py → aemet_antartida.py   2. con eso, qué ventanas tocan
+por cada ventana:
+  sync.py → aemet_antartida.py → AEMET      3. descargar y traducir
+  sync.py → store.py → Postgres             4. guardar filas y cobertura
+```
+
+La cobertura se lee una vez, al empezar la pasada.
+
+### Código
+
+| Fichero | Su trabajo |
+|---|---|
+| `sync.py` | Dirigir la pasada: lock, orden, ritmo, reintentos y logs |
+| `sources/aemet_antartida.py` | Saber de AEMET: qué ventanas tocan, cómo se piden y cómo se traducen |
+| `store.py` | Guardar en Postgres. Es el mismo fichero que usa la API |
 
 Una fuente implementa dos funciones:
 
-- `pendientes(cobertura, ahora)` devuelve la lista de ventanas por descargar.
-  No llama a AEMET.
-- `descargar(ventana)` pide esa ventana y devuelve las observaciones en nuestro
+- `pending(coverage, now)` devuelve la lista de ventanas por descargar. Solo
+  calcula: no llama a AEMET ni a Postgres.
+- `fetch(window)` pide esa ventana y devuelve las observaciones en nuestro
   formato.
 
-También declara su resolución. El sincronizador se ocupa de lo común: el ritmo
-de llamadas, los reintentos, guardar y los logs.
+`sync.py` recorre la lista sin saber si las ventanas son meses, días u horas.
+En qué trozos se pide, desde cuándo, cuándo está completo un trozo y cada cuánto
+se vuelve a mirar son cosa de la fuente.
 
 ### La Antártida
 
 Una ventana es una estación y un mes en UTC. Se carga desde enero de 2024 y se
-empieza por lo más reciente.
+empieza por lo más reciente. La lista de meses se calcula, desde esa fecha hasta
+el mes actual, y se compara con la cobertura:
 
 | Mes | Se vuelve a consultar |
 |---|---|
@@ -80,7 +105,8 @@ empieza por lo más reciente.
 | Incompleto o vacío | Al día siguiente |
 | Completo | A los 7 días, por si AEMET corrige algo |
 
-Un mes está completo si tiene una fila por cada 10 minutos. Con los datos de
+Un mes está completo si ha terminado y tiene una fila por cada 10 minutos: enero
+son 4.464. En la primera carga no hay cobertura y tocan todos. Con los datos de
 hoy son unas 28 descargas al día.
 
 Cumplido el plazo no se borra nada: la API sirve lo guardado hasta que llega
@@ -107,7 +133,7 @@ Un fallo nunca borra ni pisa lo guardado.
 |---|---|
 | Timeout, error de red, 5xx o JSON inválido | Reintenta con espera creciente y aleatoria. Tras varios intentos deja la ventana para la siguiente pasada |
 | 429 | Pausa todas las llamadas a ese proveedor |
-| 401 o 403 | Para y registra un error grave: la clave no vale |
+| 401 o 403 | Abandona la pasada y registra un error grave: la clave no vale. El proceso sigue vivo y lo intenta en la siguiente |
 | «No hay datos» (HTTP 200 con `estado` 404) | No es un fallo. Guarda la ventana como vacía |
 | Mes vacío del que ya había datos | Conserva los datos y lo registra en el log |
 
