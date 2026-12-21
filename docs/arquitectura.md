@@ -30,6 +30,8 @@ Medido el 2026-12-21. Detalle en `cadencia-aemet.md`.
 - Las estaciones con temperatura, presión y viento son `89064` (Juan Carlos I)
   y `89070` (Gabriel de Castilla). Los otros dos identificadores del endpoint,
   `89064R` y `89064RA`, son de radiación.
+- No damos los datos por inmutables. AEMET ha descrito datos de sus campañas
+  antárticas como provisionales, y cada fila trae un indicador de calidad.
 
 ## Datos
 
@@ -76,10 +78,14 @@ empieza por lo más reciente.
 |---|---|
 | Sin consultar | En la siguiente pasada |
 | Incompleto o vacío | Al día siguiente |
-| Completo | A los 30 días, por si AEMET corrige algo |
+| Completo | A los 7 días, por si AEMET corrige algo |
 
 Un mes está completo si tiene una fila por cada 10 minutos. Con los datos de
-hoy son unas 20 descargas al día.
+hoy son unas 28 descargas al día.
+
+Cumplido el plazo no se borra nada: la API sirve lo guardado hasta que llega
+algo nuevo. Si AEMET cambia una medida, se sustituye y se registra en el log.
+Los plazos son configuración de cada fuente.
 
 ### Sin cola
 
@@ -107,17 +113,21 @@ Un fallo nunca borra ni pisa lo guardado.
 
 ## API
 
-Un endpoint en FastAPI con `start`, `end`, `station`, `aggregation` y `fields`.
+Un endpoint en FastAPI con `start`, `end`, `station`, `aggregation` y `fields`,
+los parámetros del enunciado. Añadimos `dataset`, opcional, que por defecto es
+la Antártida. Dos fuentes pueden usar el mismo identificador de estación, y así
+se sabe cuál se pide.
 
 1. Valida los parámetros. Si algo falla, responde `422`.
 2. Pasa las fechas a UTC. Sin offset son hora de Madrid.
 3. Lee de Postgres y agrega.
 4. Responde con las fechas en hora de Madrid, con offset. Indica qué parte del
-   rango falta por cargar y hasta cuándo hay datos.
+   rango falta por cargar, hasta cuándo hay datos y cuándo se consultó AEMET por
+   última vez.
 
 | Caso | Respuesta |
 |---|---|
-| Estación desconocida | `422` con la lista de estaciones |
+| Dataset o estación desconocidos | `422` con los disponibles |
 | Agregación más fina que la resolución de la fuente | `422` |
 | `aggregation=none` con más de un mes | `422`: un año son unas 52.000 filas por estación |
 | Falta por cargar una parte del rango | `200` con lo que hay, y lo que falta |
@@ -193,15 +203,19 @@ se hicieron y para cuándo son, y necesitan otra tabla.
 | Pedir a AEMET lo que falte durante la petición | Descartada | Ata la respuesta a AEMET y obliga a coordinar el límite entre réplicas. Tendría sentido en una fuente enorme de la que casi nadie pide nada |
 | Cola de trabajos con lease, heartbeat y fencing token | Descartada | Solo hay un consumidor y la lista se recalcula. Haría falta con varios procesos repartiéndose descargas, o con encargos que no salgan de los datos |
 | SQLite | Descartada | Es un fichero local y no admite varias réplicas |
-| Redis para respuestas agregadas | Más adelante | Solo si agregar llega a costar |
+| Caché en la API | Descartada | Postgres ya es nuestra copia de AEMET. Se revisa si al medir la agregación sale lenta |
 | Métricas y trazas | Más adelante | Para la entrega bastan los logs |
 
 Lo que perdemos: solo se sirve lo que está configurado para cargarse, y en el
 primer arranque hay que esperar unos minutos a tener todo el histórico.
 
-## Queda para el contrato
+## Abierto
 
+- Cómo nos enteramos de que el sincronizador se ha parado. La API seguiría
+  respondiendo con datos cada vez más viejos.
+- Qué hacer si AEMET retira una medida que ya teníamos.
 - Si un tramo sin ninguna fila sale con nulos o no sale.
 - Si `end` está incluido en el rango.
 - Qué responder cuando piden fechas anteriores a enero de 2024.
+- Dónde se despliega y quién puede entrar.
 - Número de reintentos, esperas y timeouts.
