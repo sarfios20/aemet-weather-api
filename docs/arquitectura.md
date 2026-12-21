@@ -114,10 +114,10 @@ Un fallo nunca borra ni pisa lo guardado.
 ## API
 
 Un endpoint en FastAPI con `start`, `end`, `station`, `aggregation` y `fields`,
-los parámetros del enunciado. El origen del dato se guarda en Postgres, pero de
-momento la API no lo muestra ni deja elegirlo: solo hay una fuente. Con la
-segunda se añade un parámetro `dataset` opcional, que por defecto es la
-Antártida, y los clientes que ya existan no cambian nada.
+los parámetros del enunciado. Lee de Postgres: no llama a AEMET ni escribe nada.
+
+El origen del dato se guarda en Postgres, pero la API no lo muestra ni deja
+elegirlo. Cómo se elige la fuente cuando haya más de una queda sin decidir.
 
 1. Valida los parámetros. Si algo falla, responde `422`.
 2. Pasa las fechas a UTC. Sin offset son hora de Madrid.
@@ -129,11 +129,29 @@ Antártida, y los clientes que ya existan no cambian nada.
 | Caso | Respuesta |
 |---|---|
 | Estación desconocida | `422` con las disponibles |
-| Agregación más fina que la resolución de la fuente | `422` |
 | `aggregation=none` con más de un mes | `422`: un año son unas 52.000 filas por estación |
 | Falta por cargar una parte del rango | `200` con lo que hay, y lo que falta |
 | Falta por cargar todo el rango | `503` con `Retry-After` |
 | AEMET no tiene datos en ese rango | `200` |
+
+### Código
+
+```
+cliente → api.py → query.py → store.py → Postgres
+cliente ← api.py ←──────────── store.py ←
+```
+
+| Fichero | Su trabajo |
+|---|---|
+| `api.py` | Hablar con el cliente: parámetros, errores y JSON |
+| `query.py` | Decidir si lo que piden es válido y pasar las fechas a UTC |
+| `store.py` | Hablar con Postgres: leer, agregar y consultar la cobertura |
+| `datasets.py` | La lista de estaciones que tenemos |
+| `config.py` | Los ajustes, como la conexión a la base o el rango máximo |
+
+`query.py` devuelve una consulta inmutable y ya válida, y nadie vuelve a
+validarla después. `api.py` no sabe de SQL y `store.py` no sabe de HTTP. La API
+no importa el código que llama a AEMET.
 
 ### Agregación
 
