@@ -82,9 +82,9 @@ Al final se apunta la ventana en `coverage`.
 
 ## Sincronizador
 
-Es el único que llama a AEMET y el único que escribe en Postgres. Hace una
-pasada al arrancar y otra cada día. Él mismo se despierta: el proceso sigue vivo
-y duerme entre pasadas, así que no hace falta un programador externo.
+Es el único que llama a AEMET y el único que escribe en Postgres. Es un programa
+que hace una pasada y termina. En Azure lo arranca cada día un job programado;
+en local, Docker Compose lo ejecuta una vez al arrancar.
 
 ### Una pasada
 
@@ -146,8 +146,8 @@ vuelve a calcular la lista y sigue por donde iba.
 
 ### Una sola instancia
 
-El sincronizador toma un advisory lock de Postgres al arrancar, y una segunda
-instancia espera. Escribe por la misma conexión que tiene el lock: si la pierde,
+El sincronizador toma un advisory lock de Postgres al arrancar. Si otra pasada
+ya lo tiene, lo registra en el log y termina sin hacer nada. Escribe por la misma conexión que tiene el lock: si la pierde,
 no puede guardar. Necesita conexión directa, sin PgBouncer en modo transacción.
 
 ### Fallos de AEMET
@@ -158,7 +158,7 @@ Un fallo nunca borra ni pisa lo guardado.
 |---|---|
 | Timeout, error de red, 5xx o JSON inválido | Reintenta con espera creciente y aleatoria. Tras varios intentos deja la ventana para la siguiente pasada |
 | 429 | Pausa todas las llamadas a ese proveedor |
-| 401 o 403 | Abandona la pasada y registra un error grave: la clave no vale. El proceso sigue vivo y lo intenta en la siguiente |
+| 401 o 403 | Registra un error grave y termina con error: la clave no vale. Azure lo reintenta un número limitado de veces y después espera al día siguiente |
 | «No hay datos» (HTTP 200 con `estado` 404) | No es un fallo. Guarda la ventana como vacía |
 
 ## API
@@ -211,6 +211,27 @@ y la API no carga 52.000 en memoria.
 Los tramos siguen la hora de Madrid: un día puede durar 23, 24 o 25 horas, y la
 hora repetida de octubre son dos tramos con distinto offset. La media ignora los
 nulos. El resultado no depende de la zona horaria del servidor.
+
+## Despliegue
+
+En local, Docker Compose levanta Postgres, ejecuta el sincronizador y arranca la
+API. La entrega se despliega además en Azure:
+
+| Pieza | Dónde |
+|---|---|
+| API | Container App con varias réplicas. Un health check reinicia la que falle |
+| Sincronizador | Job programado de Container Apps, una vez al día |
+| Postgres | Azure Database for PostgreSQL |
+| Front | Una web pequeña que solo llama a la API |
+| Tráfico sintético | Un programa aparte que llama a la API como un cliente más |
+
+La API y el sincronizador salen de la misma imagen Docker. Solo cambia el
+comando de arranque.
+
+El job corta la pasada si supera el tiempo máximo y la reintenta si falla.
+Repetirla no hace daño, porque solo pide lo que falta. Los reintentos no
+arreglan una clave que no vale ni una caída larga de AEMET: para eso hace falta
+una alerta.
 
 ## Observabilidad
 
@@ -274,17 +295,19 @@ se hicieron y para cuándo son, y necesitan otra tabla.
 | Cola de trabajos con lease, heartbeat y fencing token | Descartada | Solo hay un consumidor y la lista se recalcula. Haría falta con varios procesos repartiéndose descargas, o con encargos que no salgan de los datos |
 | SQLite | Descartada | Es un fichero local y no admite varias réplicas |
 | Caché en la API | Descartada | Postgres ya es nuestra copia de AEMET. Se revisa si al medir la agregación sale lenta |
-| Métricas y trazas | Más adelante | Para la entrega bastan los logs |
+| Sincronizador siempre encendido que duerme entre pasadas | Descartada | Obliga a distinguir si duerme o se ha colgado, y a tenerlo encendido todo el día |
+| Azure Functions para el sincronizador | Descartada | Pide adaptar el código y otro entorno en local. El job usa la misma imagen que la API |
+| Trazas | Más adelante | Para la entrega bastan logs y métricas |
 
 Lo que perdemos: solo se sirve lo que está configurado para cargarse, y en el
 primer arranque hay que esperar unos minutos a tener todo el histórico.
 
 ## Abierto
 
-- Cómo nos enteramos de que el sincronizador se ha parado. La API seguiría
-  respondiendo con datos cada vez más viejos.
+- Observabilidad: qué métricas se miden, dónde se ven y qué dispara una alerta.
+  Una es el tiempo desde la última pasada buena del sincronizador.
+- Front y tráfico sintético: qué enseñan y cómo se hacen.
+- Quién puede entrar en la API desplegada y si hay límite por cliente.
 - Si un tramo sin ninguna fila sale con nulos o no sale.
 - Si `end` está incluido en el rango.
 - Qué responder cuando piden fechas anteriores a enero de 2024.
-- Dónde se despliega y quién puede entrar.
-- Número de reintentos, esperas y timeouts.
