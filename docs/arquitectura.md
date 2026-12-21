@@ -114,9 +114,10 @@ Un fallo nunca borra ni pisa lo guardado.
 ## API
 
 Un endpoint en FastAPI con `start`, `end`, `station`, `aggregation` y `fields`,
-los parámetros del enunciado. Añadimos `dataset`, opcional, que por defecto es
-la Antártida. Dos fuentes pueden usar el mismo identificador de estación, y así
-se sabe cuál se pide.
+los parámetros del enunciado. El origen del dato se guarda en Postgres, pero de
+momento la API no lo muestra ni deja elegirlo: solo hay una fuente. Con la
+segunda se añade un parámetro `dataset` opcional, que por defecto es la
+Antártida, y los clientes que ya existan no cambian nada.
 
 1. Valida los parámetros. Si algo falla, responde `422`.
 2. Pasa las fechas a UTC. Sin offset son hora de Madrid.
@@ -127,7 +128,7 @@ se sabe cuál se pide.
 
 | Caso | Respuesta |
 |---|---|
-| Dataset o estación desconocidos | `422` con los disponibles |
+| Estación desconocida | `422` con las disponibles |
 | Agregación más fina que la resolución de la fuente | `422` |
 | `aggregation=none` con más de un mes | `422`: un año son unas 52.000 filas por estación |
 | Falta por cargar una parte del rango | `200` con lo que hay, y lo que falta |
