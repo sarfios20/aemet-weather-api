@@ -33,12 +33,21 @@ Medido el 2026-12-21. Detalle en `cadencia-aemet.md`.
 - No damos los datos por inmutables. AEMET ha descrito datos de sus campañas
   antárticas como provisionales, y cada fila trae un indicador de calidad.
 
-## Datos
+## Postgres
 
-**Observaciones.** Una fila por medida, con el mayor detalle que da la fuente y
-sin agregar.
+El sincronizador escribe y la API lee. Son dos tablas, y todo el SQL está en
+`store.py`.
 
-| Campo | Contenido |
+| Tabla | Sincronizador | API |
+|---|---|---|
+| `observations` | Escribe | Lee para calcular las medias |
+| `coverage` | Lee qué toca y apunta lo hecho | Lee si falta algo por cargar |
+
+### `observations`
+
+Una fila por medida, con el mayor detalle que da la fuente y sin agregar.
+
+| Columna | Contenido |
 |---|---|
 | `provider`, `dataset` | De dónde sale, por ejemplo `aemet` y `antartida` |
 | `station_id` | Identificador de la estación en su proveedor |
@@ -46,13 +55,30 @@ sin agregar.
 | `temperature`, `pressure`, `wind_speed` | °C, hPa y m/s. Admiten nulo |
 | `raw` | La fila original completa, en JSONB |
 
-La clave es `provider`, `dataset`, `station_id` y `observed_at`. `raw` permite
-añadir otro campo sin volver a descargar el histórico.
+La clave es `provider`, `dataset`, `station_id` y `observed_at`, y sirve de
+índice para leer una estación entre dos fechas. `raw` permite añadir otro campo
+sin volver a descargar el histórico.
 
-**Cobertura.** Una fila por ventana consultada: la fuente, la estación, el
-inicio y el fin, cuándo se consultó y si llegó completa. Con ella el
+### `coverage`
+
+Una fila por ventana consultada: la fuente, la estación, el inicio y el fin,
+cuándo se consultó por última vez y si estaba completa. Con ella el
 sincronizador sabe qué falta, y la API distingue «AEMET no tiene datos» de
 «todavía no lo hemos cargado».
+
+### Guardar una ventana
+
+Va todo en una transacción. Si algo falla no se guarda nada de esa ventana, y
+quien consulte mientras tanto ve la de antes o la de después.
+
+| Medida | Qué se hace |
+|---|---|
+| Nueva | Se inserta |
+| Igual que la guardada | No se toca |
+| Distinta | Se sustituye y se registra en el log |
+| La teníamos y AEMET ya no la manda | Se conserva y se registra en el log. No sabemos si la ha retirado o si la respuesta vino incompleta |
+
+Al final se apunta la ventana en `coverage`.
 
 ## Sincronizador
 
@@ -110,8 +136,7 @@ son 4.464. En la primera carga no hay cobertura y tocan todos. Con los datos de
 hoy son unas 28 descargas al día.
 
 Cumplido el plazo no se borra nada: la API sirve lo guardado hasta que llega
-algo nuevo. Si AEMET cambia una medida, se sustituye y se registra en el log.
-Los plazos son configuración de cada fuente.
+algo nuevo. Los plazos son configuración de cada fuente.
 
 ### Sin cola
 
@@ -135,7 +160,6 @@ Un fallo nunca borra ni pisa lo guardado.
 | 429 | Pausa todas las llamadas a ese proveedor |
 | 401 o 403 | Abandona la pasada y registra un error grave: la clave no vale. El proceso sigue vivo y lo intenta en la siguiente |
 | «No hay datos» (HTTP 200 con `estado` 404) | No es un fallo. Guarda la ventana como vacía |
-| Mes vacío del que ya había datos | Conserva los datos y lo registra en el log |
 
 ## API
 
@@ -196,8 +220,9 @@ nulos. El resultado no depende de la zona horaria del servidor.
   - **Pasada del sincronizador:** inicio, fin, ventanas pendientes, descargadas
     y fallidas.
   - **Descarga:** fuente, estación, ventana, código, duración, intento y filas.
-  - **Corrección:** si AEMET cambia medidas ya guardadas, una línea por ventana
-    con cuántas filas cambian y un ejemplo con el valor anterior y el nuevo.
+  - **Corrección:** si AEMET cambia o deja de mandar medidas ya guardadas, una
+    línea por ventana con cuántas filas son y un ejemplo. En los cambios, con el
+    valor anterior y el nuevo.
 - `/health/live`: el proceso está vivo.
 - `/health/ready`: Postgres responde. No mira AEMET, porque la API funciona sin
   ella.
@@ -258,7 +283,6 @@ primer arranque hay que esperar unos minutos a tener todo el histórico.
 
 - Cómo nos enteramos de que el sincronizador se ha parado. La API seguiría
   respondiendo con datos cada vez más viejos.
-- Qué hacer si AEMET retira una medida que ya teníamos.
 - Si un tramo sin ninguna fila sale con nulos o no sale.
 - Si `end` está incluido en el rango.
 - Qué responder cuando piden fechas anteriores a enero de 2024.
