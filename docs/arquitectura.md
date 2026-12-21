@@ -135,9 +135,14 @@ nulos. El resultado no depende de la zona horaria del servidor.
 
 ## Observabilidad
 
-- Logs en JSON. Cada petición lleva un `request_id`. Cada descarga registra
-  fuente, estación, ventana, código, duración, intento y filas. La clave de
-  AEMET no aparece nunca.
+- Logs en JSON por la salida estándar. La clave de AEMET no aparece nunca.
+  - **Petición:** `request_id`, parámetros, código, duración, filas devueltas y
+    si faltaba algo por cargar.
+  - **Pasada del sincronizador:** inicio, fin, ventanas pendientes, descargadas
+    y fallidas.
+  - **Descarga:** fuente, estación, ventana, código, duración, intento y filas.
+  - **Corrección:** si AEMET cambia medidas ya guardadas, una línea por ventana
+    con cuántas filas cambian y un ejemplo con el valor anterior y el nuevo.
 - `/health/live`: el proceso está vivo.
 - `/health/ready`: Postgres responde. No mira AEMET, porque la API funciona sin
   ella.
