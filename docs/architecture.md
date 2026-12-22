@@ -1,0 +1,328 @@
+# Weather data service architecture
+
+21 Dec 2026 · David Häggström Pérez-Flecha
+
+The service stores measurements from AEMET's Antarctic stations in Postgres and
+serves them through an API. A separate process, the synchronizer, queries AEMET
+periodically and stores whatever is missing. The API only reads from Postgres.
+
+```
+AEMET → synchronizer (1) → Postgres → API (N replicas) → clients
+```
+
+Client traffic never reaches AEMET. If AEMET goes down, the API keeps answering
+with the stored data.
+
+We deliver one source, Antarctica. The design allows for more stations, other
+AEMET datasets and other providers.
+
+## What we know about the source
+
+Measured on 2026-12-21. Details in `aemet-cadence.md`.
+
+- The endpoint returns one row every 10 minutes per station, in UTC.
+- AEMET updates it once a year, according to its documentation. The latest
+  measurement is from 2026-03-13. The challenge says a few times per day.
+- One month is the maximum range per call. It takes about 1 s.
+- The limit is 40 connections per minute per user (AEMET OpenData FAQ,
+  section 3.5). Each download takes two requests. We assume both count, so the
+  cap is 20 downloads per minute.
+- The stations with temperature, pressure and wind are `89064` (Juan Carlos I)
+  and `89070` (Gabriel de Castilla). The endpoint's other two identifiers,
+  `89064R` and `89064RA`, are for radiation.
+- We do not treat the data as immutable. AEMET has described data from its
+  Antarctic campaigns as provisional, and each row carries a quality flag.
+
+## Postgres
+
+The synchronizer writes and the API reads. There are two tables, and all the SQL
+is in `store.py`.
+
+| Table | Synchronizer | API |
+|---|---|---|
+| `observations` | Writes | Reads to compute the means |
+| `coverage` | Reads what is due and records what is done | Reads whether anything is still to be loaded |
+
+### `observations`
+
+One row per measurement, at the finest granularity the source provides and
+without aggregation.
+
+| Column | Contents |
+|---|---|
+| `provider`, `dataset` | Where it comes from, for example `aemet` and `antartida` |
+| `station_id` | The station's identifier at its provider |
+| `observed_at` | Time of the measurement, in UTC |
+| `temperature`, `pressure`, `wind_speed` | °C, hPa and m/s. Nullable |
+| `raw` | The complete original row, as JSONB |
+
+The key is `provider`, `dataset`, `station_id` and `observed_at`, and it is also
+the index for reading one station between two dates. `raw` lets us add another
+field without downloading the history again.
+
+### `coverage`
+
+One row per queried window: the source, the station, the start and end, when it
+was last queried and whether it was complete. It tells the synchronizer what is
+missing, and lets the API distinguish "AEMET has no data" from "we have not
+loaded it yet".
+
+### Saving a window
+
+Everything happens in one transaction. If anything fails, nothing from that
+window is saved, and anyone querying in the meantime sees either the old version
+or the new one.
+
+| Measurement | What happens |
+|---|---|
+| New | It is inserted |
+| Same as the stored one | It is left alone |
+| Different | It is replaced and the change is logged |
+| We had it and AEMET no longer sends it | It is kept and logged. We cannot tell whether AEMET withdrew it or the response was incomplete |
+
+Finally, the window is recorded in `coverage`.
+
+## Synchronizer
+
+It is the only component that calls AEMET and the only one that writes to
+Postgres. It is a program that makes one pass and exits. In Azure a scheduled job
+starts it every day; locally, Docker Compose runs it once at startup.
+
+### One pass
+
+`sync.py` calls the others. The source and Postgres do not know about each other.
+
+```
+sync.py → store.py             1. what has been queried
+sync.py → aemet_antartida.py   2. given that, which windows are due
+for each window:
+  sync.py → aemet_antartida.py → AEMET      3. download and translate
+  sync.py → store.py → Postgres             4. save rows and coverage
+```
+
+Coverage is read once, at the start of the pass.
+
+### Code
+
+| File | Its job |
+|---|---|
+| `sync.py` | Run the pass: lock, order, pacing, retries and logs |
+| `sources/aemet_antartida.py` | Know about AEMET: which windows are due, how to request them and how to translate them |
+| `store.py` | Save to Postgres. It is the same file the API uses |
+
+A source implements two functions:
+
+- `pending(coverage, now)` returns the list of windows to download. It only
+  computes: it calls neither AEMET nor Postgres.
+- `fetch(window)` requests that window and returns the observations in our
+  format.
+
+`sync.py` goes through the list without knowing whether the windows are months,
+days or hours. The source decides the size of each chunk, how far back to go,
+when a chunk is complete and how often to check it again.
+
+### Antarctica
+
+A window is one station and one month in UTC. We load from January 2024 onwards,
+most recent first. The list of months is computed from that date to the current
+month and compared with the coverage:
+
+| Month | Queried again |
+|---|---|
+| Never queried | On the next pass |
+| Incomplete or empty | The next day |
+| Complete | After 7 days, in case AEMET corrects something |
+
+A month is complete if it has ended and has one row for every 10 minutes: January
+has 4,464. On the first load there is no coverage and every month is due. With
+today's data that is about 28 downloads per day.
+
+Nothing is deleted when the interval expires: the API serves the stored data
+until something new arrives. The intervals are configured per source.
+
+### No queue
+
+The list of pending windows lives in memory. Observations and their coverage are
+saved in the same transaction. If the process dies halfway, on restart it
+recomputes the list and carries on where it left off.
+
+### Single instance
+
+The synchronizer takes a Postgres advisory lock at startup. If another pass
+already holds it, it logs that and exits without doing anything. It writes over
+the same connection that holds the lock: if it loses the connection, it cannot
+save. It needs a direct connection, without PgBouncer in transaction mode.
+
+### AEMET failures
+
+A failure never deletes or overwrites stored data.
+
+| Failure | What it does |
+|---|---|
+| Timeout, network error, 5xx or invalid JSON | Retries with increasing, randomized waits. After several attempts it leaves the window for the next pass |
+| 429 | Pauses all calls to that provider |
+| 401 or 403 | Logs a critical error and exits with an error: the key is not valid. Azure retries it a limited number of times and then waits until the next day |
+| "No data" (HTTP 200 with `estado` 404) | Not a failure. Saves the window as empty |
+
+## API
+
+One FastAPI endpoint with `start`, `end`, `station`, `aggregation` and `fields`,
+the parameters from the challenge. It reads from Postgres: it does not call AEMET
+or write anything.
+
+The origin of the data is stored in Postgres, but the API neither shows it nor
+lets clients choose it. How to select the source once there is more than one is
+still undecided.
+
+1. Validates the parameters. If anything is wrong, it responds `422`.
+2. Converts the dates to UTC. Without an offset they are Madrid time.
+3. Reads from Postgres and aggregates.
+4. Responds with dates in Madrid time, with offset. It states which part of the
+   range is still to be loaded, how far the data goes and when AEMET was last
+   queried.
+
+| Case | Response |
+|---|---|
+| Unknown station | `422` with the available ones |
+| `aggregation=none` over more than one month | `422`: a year is about 52,000 rows per station |
+| Part of the range is not loaded yet | `200` with what there is, and what is missing |
+| None of the range is loaded yet | `503` with `Retry-After` |
+| AEMET has no data in that range | `200` |
+
+### Code
+
+```
+client → api.py → query.py → store.py → Postgres
+client ← api.py ←──────────── store.py ←
+```
+
+| File | Its job |
+|---|---|
+| `api.py` | Talk to the client: parameters, errors and JSON |
+| `query.py` | Decide whether the request is valid and convert the dates to UTC |
+| `store.py` | Talk to Postgres: read, aggregate and check coverage |
+| `datasets.py` | The list of stations we have |
+| `config.py` | Settings, such as the database connection or the maximum range |
+
+`query.py` returns an immutable query that is already valid, and nothing
+validates it again afterwards. `api.py` knows nothing about SQL and `store.py`
+knows nothing about HTTP. The API does not import the code that calls AEMET.
+
+### Aggregation
+
+It is done in Postgres. For the monthly mean of a year, the database returns 12
+rows and the API does not load 52,000 into memory.
+
+Buckets follow Madrid time: a day can last 23, 24 or 25 hours, and the repeated
+hour in October is two buckets with different offsets. The mean ignores nulls.
+The result does not depend on the server's time zone.
+
+## Deployment
+
+Locally, Docker Compose starts Postgres, runs the synchronizer and starts the
+API. The submission is also deployed to Azure:
+
+| Component | Where |
+|---|---|
+| API | Container App with several replicas. A health check restarts any that fail |
+| Synchronizer | Container Apps scheduled job, once a day |
+| Postgres | Azure Database for PostgreSQL |
+| Front end | A small website that only calls the API |
+| Synthetic traffic | A separate program that calls the API like any other client |
+
+The API and the synchronizer use the same Docker image. Only the start command
+changes.
+
+The job stops the pass if it exceeds the maximum time and retries it if it fails.
+Repeating it does no harm, because it only requests what is missing. Retries do
+not fix an invalid key or a long AEMET outage: those need an alert.
+
+## Observability
+
+Everything comes from the logs. The API and the synchronizer write JSON lines,
+Azure Monitor collects them, and the dashboards and alerts are built on top.
+Locally the logs are read directly.
+
+| Question | What is measured | Alert |
+|---|---|---|
+| Is the API working? | Requests, errors and latency | Many 5xx errors for several minutes |
+| Is the data up to date? | Last successful pass, windows downloaded and failed | Two days without a successful pass, or the key is not valid |
+| Are we protecting AEMET? | Calls to AEMET and client requests, on the same chart | None |
+
+What gets logged:
+
+- JSON logs to standard output. The AEMET key never appears.
+  - **Request:** `request_id`, parameters, status code, duration, rows returned
+    and whether anything was still to be loaded.
+  - **Synchronizer pass:** start, end, whether it succeeded, windows pending,
+    downloaded and failed.
+  - **Download:** source, station, window, status code, duration, attempt and
+    rows.
+  - **Correction:** if AEMET changes or stops sending measurements we already
+    stored, one line per window with the number of rows and an example. For
+    changes, with the old and new values.
+- `/health/live`: the process is alive.
+- `/health/ready`: Postgres responds. It does not check AEMET, because the API
+  works without it.
+
+## Tests
+
+The current time is always passed in as a parameter.
+
+| What | With what |
+|---|---|
+| The challenge's clock change examples, nulls and buckets | Real Postgres |
+| The same result with the server in UTC, Madrid and Tokyo | Real Postgres |
+| Which windows are pending | Pure function |
+| AEMET translation and each type of failure | Simulated HTTP with recorded real responses |
+| Crash halfway: no data without coverage and no coverage without data | Real Postgres |
+| API requests while AEMET is down | Real API and Postgres |
+
+The 2026 clock changes are tested with made-up data, because AEMET has none for
+those dates. Automated tests never call the real AEMET.
+
+## How it grows
+
+| If this grows | What we do |
+|---|---|
+| Traffic | More API replicas |
+| Stations in one source | Configuration |
+| Sources | Another implementation of the two functions |
+| Providers | The same, with their own key and limit. One synchronizer per provider if a single one cannot keep up |
+| Volume | Partition the observations table by date |
+
+We have checked that two other AEMET sources fit the same interface:
+
+| Source | Resolution | History | One window |
+|---|---|---|---|
+| Conventional | 1 h | Only the last 12 h | All stations, latest data |
+| Daily climatology | 1 day | Decades | All stations, 15 days |
+
+Daily climatology does not give the mean pressure, only the maximum and minimum.
+There, `pressure` would be null.
+
+Forecasts do not fit in the observations table. They have two dates, when they
+were made and when they are for, and need another table.
+
+## Decisions
+
+| Option | Decision | Reason |
+|---|---|---|
+| Request missing data from AEMET during the client's request | Rejected | It ties the response to AEMET and requires coordinating the limit across replicas. It would make sense for a huge source that hardly anyone queries |
+| Job queue with lease, heartbeat and fencing token | Rejected | There is only one consumer and the list is recomputed. It would be needed with several processes sharing downloads, or with jobs that cannot be derived from the data |
+| SQLite | Rejected | It is a local file and does not support several replicas |
+| Cache in the API | Rejected | Postgres is already our copy of AEMET. We will revisit this if aggregation turns out to be slow when measured |
+| Always-on synchronizer that sleeps between passes | Rejected | We would have to tell whether it is sleeping or hung, and keep it running all day |
+| Azure Functions for the synchronizer | Rejected | It requires adapting the code and a different local environment. The job uses the same image as the API |
+| OpenTelemetry with Application Insights | Later | It gives near real-time metrics and traces, at the cost of more dependencies. It pays off with more services to follow, or with so much traffic that storing one line per request gets expensive |
+
+What we give up: only data configured for loading is served, and on the first
+start it takes a few minutes for the full history to be available.
+
+## Open
+
+- Front end and synthetic traffic: what they show and how they are built.
+- Who can access the deployed API and whether there is a per-client limit.
+- Whether a bucket with no rows is returned with nulls or omitted.
+- Whether `end` is included in the range.
+- What to respond when the requested dates are before January 2024.
