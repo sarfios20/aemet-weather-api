@@ -56,6 +56,8 @@ class AemetAntartida:
                 return Download(observations=(), complete=False)
             _raise_for_status(status, description)
             rows = self._get(answer["datos"])
+            if not isinstance(rows, list):
+                raise TypeError(f"expected a list of rows, got {rows!r:.100}")
             observations = [_translate(row) for row in rows]
         except (KeyError, TypeError, ValueError) as error:
             raise SourceError(f"Unexpected AEMET response: {error!r}") from error

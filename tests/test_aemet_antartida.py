@@ -172,6 +172,11 @@ def test_a_timeout_is_temporary() -> None:
         source(answer).fetch(JANUARY)
 
 
+def test_data_that_is_not_a_list_is_not_an_empty_month() -> None:
+    with pytest.raises(SourceError, match="expected a list"):
+        sending({}).fetch(JANUARY)
+
+
 def test_an_unknown_value_is_not_taken_as_missing() -> None:
     with pytest.raises(SourceError, match="temp is not a number: 'Ip'"):
         sending([ROWS[0] | {"temp": "Ip"}]).fetch(JANUARY)
