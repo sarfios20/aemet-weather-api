@@ -72,10 +72,13 @@ def saved_windows(conn: Connection) -> set[Window]:
     return {c.window for c in store.read_coverage(conn, FakeSource.dataset)}
 
 
-def test_after_a_crash_the_next_pass_continues(conn: Connection) -> None:
+def test_after_a_crash_the_next_pass_continues(
+    conn: Connection, database_url: str
+) -> None:
     crashing = FakeSource({WINDOWS[2]: [RuntimeError("crash")]})
-    with pytest.raises(RuntimeError):
-        run(conn, crashing)
+    # Its own connection, which closes with the crash and releases the lock.
+    with pytest.raises(RuntimeError), store.connect(database_url) as crashed:
+        run(crashed, crashing)
     assert saved_windows(conn) == set(WINDOWS[:2])
 
     second = FakeSource({})
@@ -112,7 +115,7 @@ def test_a_rate_limit_also_pauses_before_the_next_window(conn: Connection) -> No
 
 
 def test_a_window_that_fails_does_not_stop_the_rest(conn: Connection) -> None:
-    outside = Download(download(WINDOWS[0]).observations, True)
+    outside = download(WINDOWS[0])
     source = FakeSource({WINDOWS[1]: [SourceError("400")], WINDOWS[2]: [outside]})
 
     ok, waits = run(conn, source)
