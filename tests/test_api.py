@@ -135,8 +135,19 @@ def test_a_station_that_is_not_loaded_is_reported(
     ]
 
 
-def test_nothing_loaded_asks_to_try_later(client: TestClient) -> None:
-    response = client.get("/observations", params={"station": "89064"} | DAY)
+@pytest.mark.parametrize(
+    "asked",
+    [
+        pytest.param(DAY, id="past"),
+        pytest.param(DAY | {"end": "2027-01-20T00:00:00"}, id="until after now"),
+    ],
+)
+def test_nothing_loaded_asks_to_try_later(
+    client: TestClient, asked: dict[str, str]
+) -> None:
+    response = client.get(
+        "/observations", params={"station": "89064", "aggregation": "daily"} | asked
+    )
 
     assert response.status_code == 503
     assert response.headers["Retry-After"] == "60"
@@ -166,15 +177,17 @@ def test_without_postgres_it_is_alive_but_not_ready(
 
 
 def test_it_recovers_when_postgres_closes_its_connections(
-    client: TestClient, conn: Connection
+    client: TestClient, conn: Connection, session: SyncSession
 ) -> None:
-    assert client.get("/health/ready").status_code == 200
+    save(session, DAY["start"], DAY["end"])
+    asked = {"station": "89064"} | DAY
+    assert client.get("/observations", params=asked).status_code == 200
     conn.execute(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
         "WHERE datname = current_database() AND pid <> pg_backend_pid()"
     )
 
-    assert client.get("/health/ready").status_code == 200
+    assert client.get("/observations", params=asked).status_code == 200
 
 
 def test_requests_are_logged(
