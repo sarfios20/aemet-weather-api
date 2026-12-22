@@ -105,6 +105,12 @@ def test_a_rate_limit_pauses_a_minute(conn: Connection) -> None:
     assert run(conn, source) == (True, [60])
 
 
+def test_a_rate_limit_also_pauses_before_the_next_window(conn: Connection) -> None:
+    source = FakeSource({WINDOWS[0]: [RateLimited("429")] * 4})
+
+    assert run(conn, source) == (False, [60, 60, 60, 60])
+
+
 def test_a_window_that_fails_does_not_stop_the_rest(conn: Connection) -> None:
     outside = Download(download(WINDOWS[0]).observations, True)
     source = FakeSource({WINDOWS[1]: [SourceError("400")], WINDOWS[2]: [outside]})

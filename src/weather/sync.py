@@ -117,9 +117,13 @@ def _fetch(source: Source, window: Window, sleep: Callable[[float], None]) -> Do
             fields["seconds"] = round(time.monotonic() - started, 2)
             fields["error"] = str(error)
             logger.warning("download failed", extra={"data": fields})
+            if isinstance(error, RateLimited):
+                # Also after the last attempt: the next window calls it too.
+                sleep(config.RATE_LIMIT_PAUSE_SECONDS)
+            elif attempt < config.DOWNLOAD_ATTEMPTS:
+                sleep(_backoff_seconds(attempt))
             if attempt == config.DOWNLOAD_ATTEMPTS:
                 raise
-            sleep(_seconds_before_retry(error, attempt))
         else:
             fields["seconds"] = round(time.monotonic() - started, 2)
             fields["rows"] = len(download.observations)
@@ -129,9 +133,7 @@ def _fetch(source: Source, window: Window, sleep: Callable[[float], None]) -> Do
     raise AssertionError("unreachable: the last attempt returns or raises")
 
 
-def _seconds_before_retry(error: SourceError, attempt: int) -> float:
-    if isinstance(error, RateLimited):
-        return config.RATE_LIMIT_PAUSE_SECONDS
+def _backoff_seconds(attempt: int) -> float:
     return config.RETRY_BASE_SECONDS * 2 ** (attempt - 1) * random.uniform(0.5, 1.5)
 
 
