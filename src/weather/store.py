@@ -64,6 +64,7 @@ class Period:
 
 @dataclass(frozen=True)
 class StationData:
+    station_id: str
     points: Sequence[Point]
     not_loaded: Sequence[Period]  # parts of the range never downloaded
 
@@ -228,13 +229,22 @@ def _write_coverage(conn: Connection, coverage: Coverage) -> None:
     )
 
 
-def read_station(
-    conn: Connection, dataset: Dataset, station_id: str, query: Query, now: datetime
-) -> StationData:
-    """Return what a query asks for from one of its stations.
+def read(
+    conn: Connection, dataset: Dataset, query: Query, now: datetime
+) -> list[StationData]:
+    """Return what a query asks for, station by station and in its order.
 
     `now` must be in UTC. What comes after it is not reported as not loaded.
     """
+    return [
+        _read_station(conn, dataset, station_id, query, now)
+        for station_id in query.station_ids
+    ]
+
+
+def _read_station(
+    conn: Connection, dataset: Dataset, station_id: str, query: Query, now: datetime
+) -> StationData:
     # Coverage goes first. If a window is saved between the two reads, the answer
     # says that data it already has is not loaded, never the opposite.
     not_loaded = _read_not_loaded(conn, dataset, station_id, query, now)
@@ -242,7 +252,7 @@ def read_station(
         points = _read_measurements(conn, dataset, station_id, query)
     else:
         points = _read_means(conn, dataset, station_id, query)
-    return StationData(points, not_loaded)
+    return StationData(station_id, points, not_loaded)
 
 
 def _read_not_loaded(

@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -58,7 +59,9 @@ def query(start: str, end: str, aggregation: str, *fields: Field) -> Query:
 
 
 def read(conn: Connection, asked: Query, now: datetime = NOW) -> store.StationData:
-    return store.read_station(conn, AEMET_ANTARTIDA, STATION, asked, now)
+    """Read the only station of a query."""
+    [data] = store.read(conn, AEMET_ANTARTIDA, asked, now)
+    return data
 
 
 def labels(data: store.StationData) -> list[str]:
@@ -200,14 +203,16 @@ def test_without_aggregation_rows_are_returned_as_they_are(conn: Connection) -> 
 
 
 @pytest.mark.parametrize("aggregation", ["none", "daily"])
-def test_another_station_is_not_mixed_in(conn: Connection, aggregation: str) -> None:
+def test_each_station_has_its_own_data(conn: Connection, aggregation: str) -> None:
     day = ("2026-01-01T00:00:00", "2026-01-02T00:00:00")
     save(conn, *day, lambda i: 1.0)
     save(conn, *day, lambda i: 99.0, station_id="89070")
+    asked = replace(query(*day, aggregation), station_ids=("89070", "89064"))
 
-    data = read(conn, query(*day, aggregation))
+    second, first = store.read(conn, AEMET_ANTARTIDA, asked, NOW)
 
-    assert set(temperatures(data)) == {1.0}
+    assert (second.station_id, set(temperatures(second))) == ("89070", {99.0})
+    assert (first.station_id, set(temperatures(first))) == ("89064", {1.0})
 
 
 def test_what_was_never_downloaded_is_reported(conn: Connection) -> None:
