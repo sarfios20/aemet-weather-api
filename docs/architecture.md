@@ -35,8 +35,8 @@ Measured on 2026-12-21. Details in `aemet-cadence.md`.
 
 ## Postgres
 
-The synchronizer writes and the API reads. There are two tables, and all the SQL
-is in `store.py`.
+The synchronizer writes and the API reads. There are two tables, defined in
+`schema.sql`. All the queries are in `store.py`.
 
 | Table | Synchronizer | API |
 |---|---|---|

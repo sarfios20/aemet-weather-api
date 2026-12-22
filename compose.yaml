@@ -1,0 +1,23 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      # Local development only.
+      POSTGRES_USER: weather
+      POSTGRES_PASSWORD: weather
+      POSTGRES_DB: weather
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      # Postgres runs this only when the volume is empty. After changing the
+      # schema: docker compose down --volumes
+      - ./src/weather/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+    healthcheck:
+      # Over TCP: while it runs the schema, Postgres only listens on its socket.
+      test: ["CMD", "pg_isready", "--host=127.0.0.1", "--username=weather"]
+      interval: 2s
+      retries: 15
+
+volumes:
+  postgres-data:
