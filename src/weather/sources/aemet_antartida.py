@@ -58,7 +58,7 @@ class AemetAntartida:
             rows = self._get(answer["datos"])
             if not isinstance(rows, list):
                 raise TypeError(f"expected a list of rows, got {rows!r:.100}")
-            observations = [_translate(row) for row in rows]
+            observations = [_translate(row, window.station_id) for row in rows]
         except (KeyError, TypeError, ValueError) as error:
             raise SourceError(f"Unexpected AEMET response: {error!r}") from error
 
@@ -129,7 +129,9 @@ def _raise_for_status(status: int, description: str) -> None:
     raise SourceError(message)
 
 
-def _translate(row: Mapping[str, Any]) -> Observation:
+def _translate(row: Mapping[str, Any], station_id: str) -> Observation:
+    if row["identificacion"] != station_id:
+        raise ValueError(f"asked for {station_id}, got {row['identificacion']}")
     return Observation(
         observed_at=datetime.fromisoformat(row["fhora"]),
         temperature=_number(row, "temp"),
