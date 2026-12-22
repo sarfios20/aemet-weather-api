@@ -73,11 +73,8 @@ def read_coverage(conn: Connection, dataset: Dataset) -> list[Coverage]:
 
 def save_window(
     conn: Connection,
-    window: Window,
+    coverage: Coverage,
     observations: Sequence[Observation],
-    *,
-    queried_at: datetime,
-    complete: bool,
 ) -> SaveResult:
     """Save everything the source sent for a window, and its coverage row.
 
@@ -86,6 +83,7 @@ def save_window(
     repeated datetimes or datetimes outside the window. `conn` must come from
     `connect`, and only one process can be saving at a time.
     """
+    window = coverage.window
     _validate_observations(window, observations)
     with conn.transaction():
         stored = _read_observations(conn, window)
@@ -99,7 +97,7 @@ def save_window(
         missing = [o for o in stored.values() if o.observed_at not in sent]
 
         _write_observations(conn, window, new + [c.after for c in changed])
-        _write_coverage(conn, window, queried_at, complete)
+        _write_coverage(conn, coverage)
     return SaveResult(inserted=len(new), changed=changed, missing=missing)
 
 
@@ -168,9 +166,8 @@ def _write_observations(
         )
 
 
-def _write_coverage(
-    conn: Connection, window: Window, queried_at: datetime, complete: bool
-) -> None:
+def _write_coverage(conn: Connection, coverage: Coverage) -> None:
+    window = coverage.window
     conn.execute(
         """
         INSERT INTO coverage (
@@ -189,7 +186,7 @@ def _write_coverage(
             window.station_id,
             window.start,
             window.end,
-            queried_at,
-            complete,
+            coverage.last_queried_at,
+            coverage.complete,
         ),
     )

@@ -154,7 +154,7 @@ def test_corrections_are_logged_with_an_example(
 ) -> None:
     window = WINDOWS[0]
     store.save_window(
-        conn, window, download(window, 1.0).observations, queried_at=NOW, complete=True
+        conn, Coverage(window, NOW, complete=True), download(window, 1.0).observations
     )
     conn.execute("DELETE FROM coverage")
 

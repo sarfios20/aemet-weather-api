@@ -55,21 +55,15 @@ def run_pass(
         logger.info("another pass is running")
         return True
 
-    coverage = store.read_coverage(conn, source.dataset)
-    pending = source.pending(coverage, clock())
+    pending = source.pending(store.read_coverage(conn, source.dataset), clock())
     logger.info("pass started", extra={"data": {"pending": len(pending)}})
 
     saved = failed = unavailable_in_a_row = 0
     for window in pending:
         try:
             download = _fetch(source, window, sleep)
-            result = store.save_window(
-                conn,
-                window,
-                download.observations,
-                queried_at=clock(),
-                complete=download.complete,
-            )
+            coverage = Coverage(window, clock(), download.complete)
+            result = store.save_window(conn, coverage, download.observations)
         except InvalidCredentials:
             logger.critical("invalid credentials", extra={"data": _fields(window)})
             failed += 1

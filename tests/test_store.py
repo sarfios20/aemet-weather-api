@@ -4,7 +4,7 @@ import psycopg
 import pytest
 from psycopg import Connection
 
-from weather.models import Observation, Window
+from weather.models import Coverage, Observation, Window
 from weather.store import Change, save_window
 
 START = datetime(2026, 1, 1, tzinfo=UTC)
@@ -52,8 +52,8 @@ def test_downloading_again_updates_what_changed_and_keeps_the_rest(
         observation(new, -3.0),
     ]
 
-    save_window(conn, JANUARY, first, queried_at=FIRST_QUERY, complete=False)
-    result = save_window(conn, JANUARY, second, queried_at=SECOND_QUERY, complete=True)
+    save_window(conn, Coverage(JANUARY, FIRST_QUERY, complete=False), first)
+    result = save_window(conn, Coverage(JANUARY, SECOND_QUERY, complete=True), second)
 
     assert result.inserted == 1
     assert result.changed == [Change(before=first[1], after=second[1])]
@@ -68,7 +68,7 @@ def test_downloading_again_updates_what_changed_and_keeps_the_rest(
 
 
 def test_an_empty_window_is_recorded_as_queried(conn: Connection) -> None:
-    save_window(conn, JANUARY, [], queried_at=FIRST_QUERY, complete=False)
+    save_window(conn, Coverage(JANUARY, FIRST_QUERY, complete=False), [])
 
     assert stored_coverage(conn) == [(START, END, FIRST_QUERY, False)]
 
@@ -77,9 +77,9 @@ def test_the_first_measurement_of_the_next_month_is_not_missing(
     conn: Connection,
 ) -> None:
     midnight = [observation(END, -1.0)]
-    save_window(conn, FEBRUARY, midnight, queried_at=FIRST_QUERY, complete=False)
+    save_window(conn, Coverage(FEBRUARY, FIRST_QUERY, complete=False), midnight)
 
-    result = save_window(conn, JANUARY, [], queried_at=FIRST_QUERY, complete=False)
+    result = save_window(conn, Coverage(JANUARY, FIRST_QUERY, complete=False), [])
 
     assert result.missing == []
 
@@ -90,10 +90,8 @@ def test_no_measurement_is_saved_if_coverage_fails(conn: Connection) -> None:
     with pytest.raises(psycopg.errors.CheckViolation):
         save_window(
             conn,
-            JANUARY,
+            Coverage(JANUARY, FIRST_QUERY, complete=False),
             [observation(START, -1.0)],
-            queried_at=FIRST_QUERY,
-            complete=False,
         )
 
     assert stored_temperatures(conn) == []
@@ -112,4 +110,4 @@ def test_invalid_measurements_are_rejected(
     observations = [observation(moment, -1.0) for moment in observed_at]
 
     with pytest.raises(ValueError, match=error):
-        save_window(conn, JANUARY, observations, queried_at=FIRST_QUERY, complete=False)
+        save_window(conn, Coverage(JANUARY, FIRST_QUERY, complete=False), observations)
