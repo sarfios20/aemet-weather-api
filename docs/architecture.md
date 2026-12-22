@@ -62,10 +62,30 @@ field without downloading the history again.
 
 ### `coverage`
 
-One row per queried window: the source, the station, the start and end, when it
-was last queried and whether it was complete. It tells the synchronizer what is
-missing, and lets the API distinguish "AEMET has no data" from "we have not
-loaded it yet".
+The record of which months we have already downloaded from AEMET. The
+synchronizer downloads month by month, because AEMET does not allow more than one
+month per call. After each download it writes the row for that station and month.
+Client requests never write here.
+
+| Station | Start | End | Last queried | Complete |
+|---|---|---|---|---|
+| `89064` | 2026-02-01 | 2026-03-01 | 2026-12-22 06:00 | yes |
+| `89064` | 2026-03-01 | 2026-04-01 | 2026-12-22 06:01 | no |
+
+- There is one row per station and month. Months are in UTC and do not overlap.
+  Downloading a month again updates its row.
+- The measurements are not here. They are in `observations`, one row every 10
+  minutes, so clients can request any range, not only whole months.
+- `Complete` means that the month has ended and every row arrived. January is
+  31 × 24 × 6 = 4,464 rows.
+
+The table also stores the provider and the dataset, as `observations` does.
+Another source can use a different period instead of a month. The general name
+for that period is a window.
+
+It has two uses. The synchronizer reads it to decide which months to download.
+The API reads it to distinguish "AEMET has no data" from "we have not loaded it
+yet".
 
 ### Saving a window
 
