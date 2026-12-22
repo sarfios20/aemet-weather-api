@@ -229,6 +229,57 @@ The origin of the data is stored in Postgres, but the API neither shows it nor
 lets clients choose it. How to select the source once there is more than one is
 still undecided.
 
+### Request
+
+```
+GET /observations
+    ?station=89064
+    &start=2025-10-26T01:00:00
+    &end=2025-10-26T04:00:00
+    &aggregation=hourly
+    &fields=temperature&fields=wind_speed
+```
+
+- `start` is included and `end` is not, so two consecutive ranges do not repeat
+  rows.
+- `station` and `fields` are repeated to ask for several. Without `fields`, all
+  three are returned.
+- `aggregation` is `none` by default.
+
+### Response
+
+```json
+{
+  "aggregation": "hourly",
+  "results": [
+    {
+      "station_id": "89064",
+      "station": "JCI Estacion meteorologica",
+      "data": [
+        {
+          "datetime": "2025-10-26T01:00:00+02:00",
+          "temperature": -2.25,
+          "wind_speed": 2.93,
+          "samples": {"temperature": 6, "wind_speed": 6}
+        }
+      ],
+      "not_loaded": []
+    }
+  ]
+}
+```
+
+- `samples` says how many values each mean comes from. In July 2024 the mean of
+  Gabriel de Castilla comes from 457 values out of 4,464. It is not present with
+  `aggregation=none`.
+- `not_loaded` lists the parts of the range that we have not downloaded yet.
+- A bucket without values is returned with nulls. With `aggregation=none` no rows
+  are made up.
+- If the range cuts a bucket, its mean only uses the requested part. The label is
+  still the start of the bucket.
+
+### Steps
+
 1. Validates the parameters. If anything is wrong, it responds `422`.
 2. Converts the dates to UTC. Without an offset they are Madrid time.
 3. Reads from Postgres and aggregates.
@@ -238,7 +289,10 @@ still undecided.
 | Case | Response |
 |---|---|
 | Unknown station | `422` with the available ones |
-| `aggregation=none` over more than one month | `422`: a year is about 52,000 rows per station |
+| More than 31 days with `none`, 366 with `hourly` or 3,660 with the rest | `422`: the response would be too large |
+| `start` before 2024 in Madrid | `422` with the first available date |
+| A datetime without an offset that happens twice or never because of DST | `422` asking for the offset |
+| A `+` that arrives as a space because it was not encoded in the URL | It is accepted as a `+` |
 | Part of the range is not loaded yet | `200` with what there is, and what is missing |
 | None of the range is loaded yet | `503` with `Retry-After` |
 | AEMET has no data in that range | `200` |
@@ -377,6 +431,3 @@ start it takes a few minutes for the full history to be available.
 
 - Front end and synthetic traffic: what they show and how they are built.
 - Who can access the deployed API and whether there is a per-client limit.
-- Whether a bucket with no rows is returned with nulls or omitted.
-- Whether `end` is included in the range.
-- What to respond when the requested dates are before January 2024.
