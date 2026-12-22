@@ -15,7 +15,8 @@ from weather.sources.errors import (
     SourceError,
     SourceUnavailable,
 )
-from weather.sync import run_pass
+from weather.store import SyncSession
+from weather.sync import main, run_pass
 
 NOW = datetime(2026, 12, 22, 6, tzinfo=UTC)
 WINDOWS = [
@@ -61,39 +62,38 @@ class FakeSource:
         return answer
 
 
-def run(conn: Connection, source: FakeSource) -> tuple[bool, list[float]]:
+def run(session: SyncSession, source: FakeSource) -> tuple[bool, list[float]]:
     """Run a pass without waiting. Return its result and the waits it asked for."""
     waits: list[float] = []
-    ok = run_pass(conn, source, clock=lambda: NOW, sleep=waits.append)
+    ok = run_pass(session, source, clock=lambda: NOW, sleep=waits.append)
     return ok, [w for w in waits if w != config.SECONDS_BETWEEN_DOWNLOADS]
 
 
-def saved_windows(conn: Connection) -> set[Window]:
-    return {c.window for c in store.read_coverage(conn, FakeSource.dataset)}
+def saved_windows(session: SyncSession) -> set[Window]:
+    return {c.window for c in session.coverage(FakeSource.dataset)}
 
 
-def test_after_a_crash_the_next_pass_continues(
-    conn: Connection, database_url: str
-) -> None:
+@pytest.mark.usefixtures("conn")
+def test_after_a_crash_the_next_pass_continues(database_url: str) -> None:
     crashing = FakeSource({WINDOWS[2]: [RuntimeError("crash")]})
-    # Its own connection, which closes with the crash and releases the lock.
-    with pytest.raises(RuntimeError), store.connect(database_url) as crashed:
-        run(crashed, crashing)
-    assert saved_windows(conn) == set(WINDOWS[:2])
+    with pytest.raises(RuntimeError), store.sync_session(database_url) as session:
+        run(session, crashing)
 
     second = FakeSource({})
-    ok, _ = run(conn, second)
+    with store.sync_session(database_url) as session:
+        assert saved_windows(session) == set(WINDOWS[:2])
+        ok, _ = run(session, second)
+        assert saved_windows(session) == set(WINDOWS)
 
     assert ok
     assert second.fetched == WINDOWS[2:]
-    assert saved_windows(conn) == set(WINDOWS)
 
 
-def test_temporary_failures_are_retried_with_longer_waits(conn: Connection) -> None:
+def test_temporary_failures_are_retried_with_longer_waits(session: SyncSession) -> None:
     down = SourceUnavailable("503")
     source = FakeSource({WINDOWS[0]: [down, down, down, download(WINDOWS[0])]})
 
-    ok, waits = run(conn, source)
+    ok, waits = run(session, source)
 
     assert ok
     assert source.fetched.count(WINDOWS[0]) == 4
@@ -102,66 +102,68 @@ def test_temporary_failures_are_retried_with_longer_waits(conn: Connection) -> N
         assert seconds * 0.5 <= wait <= seconds * 1.5
 
 
-def test_a_rate_limit_pauses_a_minute(conn: Connection) -> None:
+def test_a_rate_limit_pauses_a_minute(session: SyncSession) -> None:
     source = FakeSource({WINDOWS[0]: [RateLimited("429"), download(WINDOWS[0])]})
 
-    assert run(conn, source) == (True, [60])
+    assert run(session, source) == (True, [60])
 
 
-def test_a_rate_limit_also_pauses_before_the_next_window(conn: Connection) -> None:
+def test_a_rate_limit_also_pauses_before_the_next_window(session: SyncSession) -> None:
     source = FakeSource({WINDOWS[0]: [RateLimited("429")] * 4})
 
-    assert run(conn, source) == (False, [60, 60, 60, 60])
+    assert run(session, source) == (False, [60, 60, 60, 60])
 
 
-def test_a_window_that_fails_does_not_stop_the_rest(conn: Connection) -> None:
+def test_a_window_that_fails_does_not_stop_the_rest(session: SyncSession) -> None:
     outside = download(WINDOWS[0])
     source = FakeSource({WINDOWS[1]: [SourceError("400")], WINDOWS[2]: [outside]})
 
-    ok, waits = run(conn, source)
+    ok, waits = run(session, source)
 
     assert not ok
     assert waits == []  # neither is worth retrying
-    assert saved_windows(conn) == {WINDOWS[0], WINDOWS[3], WINDOWS[4]}
+    assert saved_windows(session) == {WINDOWS[0], WINDOWS[3], WINDOWS[4]}
 
 
-def test_an_invalid_key_stops_the_pass(conn: Connection) -> None:
+def test_an_invalid_key_stops_the_pass(session: SyncSession) -> None:
     source = FakeSource({WINDOWS[0]: [InvalidCredentials("401")]})
 
-    ok, _ = run(conn, source)
+    ok, _ = run(session, source)
 
     assert not ok
     assert source.fetched == WINDOWS[:1]
 
 
-def test_the_pass_stops_when_the_provider_is_down(conn: Connection) -> None:
+def test_the_pass_stops_when_the_provider_is_down(session: SyncSession) -> None:
     source = FakeSource({w: [SourceUnavailable("503")] * 4 for w in WINDOWS})
 
-    ok, _ = run(conn, source)
+    ok, _ = run(session, source)
 
     assert not ok
     assert set(source.fetched) == set(WINDOWS[:3])
 
 
-def test_only_one_pass_runs_at_a_time(conn: Connection, database_url: str) -> None:
-    source = FakeSource({})
-    with store.connect(database_url) as other:
-        assert store.try_sync_lock(other)
-        run(conn, source)
+def test_a_second_pass_exits_without_failing(
+    session: SyncSession, database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.setenv("AEMET_API_KEY", "unused")
 
-    assert source.fetched == []
+    # `session` is the pass that is already running.
+    with pytest.raises(SystemExit) as exited:
+        main()
+
+    assert exited.value.code == 0
 
 
 def test_corrections_are_logged_with_an_example(
-    conn: Connection, caplog: pytest.LogCaptureFixture
+    conn: Connection, session: SyncSession, caplog: pytest.LogCaptureFixture
 ) -> None:
     window = WINDOWS[0]
-    store.save_window(
-        conn, Coverage(window, NOW, complete=True), download(window, 1.0).observations
-    )
+    session.save(window, download(window, 1.0), NOW)
     conn.execute("DELETE FROM coverage")
 
-    run(conn, FakeSource({window: [download(window, 2.0)]}))
+    run(session, FakeSource({window: [download(window, 2.0)]}))
 
     [record] = [r for r in caplog.records if r.getMessage() == "source changed rows"]
     line = json.loads(JsonFormatter().format(record))

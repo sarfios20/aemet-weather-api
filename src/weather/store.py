@@ -1,6 +1,7 @@
 """All the queries to Postgres."""
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -10,7 +11,7 @@ from psycopg.types.json import Jsonb
 
 from weather.config import LOCAL_TIME_ZONE
 from weather.datasets import Dataset
-from weather.models import Coverage, Observation, Window
+from weather.models import Coverage, Download, Observation, Window
 from weather.query import Aggregation, Field, Query
 
 # Any number works, as long as nothing else in this database uses it.
@@ -23,6 +24,10 @@ BUCKETS = {
     Aggregation.DAILY: ("day", "1 day"),
     Aggregation.MONTHLY: ("month", "1 month"),
 }
+
+
+class SyncAlreadyRunning(Exception):
+    """Another synchronizer has the lock."""
 
 
 class InvalidObservations(Exception):
@@ -78,64 +83,78 @@ def connect(database_url: str) -> Connection:
     return Connection.connect(database_url, autocommit=True, options="-c timezone=UTC")
 
 
-def try_sync_lock(conn: Connection) -> bool:
-    """Take the lock that only one synchronizer can hold. False if it is taken.
+@contextmanager
+def sync_session(database_url: str) -> Iterator["SyncSession"]:
+    """Open the only session that can save, and close it at the end.
 
-    It is held until `conn` closes, so save over the same connection: if it
-    drops, the lock is lost and nothing more can be saved.
+    Raises SyncAlreadyRunning if there is another one.
     """
-    row = conn.execute("SELECT pg_try_advisory_lock(%s)", (SYNC_LOCK_ID,)).fetchone()
-    return row[0]
+    with connect(database_url) as conn:
+        # Postgres releases the lock when the connection closes, even if the
+        # process dies.
+        [locked] = conn.execute(
+            "SELECT pg_try_advisory_lock(%s)", (SYNC_LOCK_ID,)
+        ).fetchone()
+        if not locked:
+            raise SyncAlreadyRunning
+        yield SyncSession(conn)
 
 
-def read_coverage(conn: Connection, dataset: Dataset) -> list[Coverage]:
-    """Return every window of the dataset that has been downloaded."""
-    rows = conn.execute(
-        """
-        SELECT station_id, window_start, window_end, last_queried_at, complete
-        FROM coverage
-        WHERE provider = %s AND dataset = %s
-        """,
-        (dataset.provider, dataset.name),
-    )
-    return [
-        Coverage(
-            Window(dataset.provider, dataset.name, station_id, start, end),
-            last_queried_at,
-            complete,
+class SyncSession:
+    """What the synchronizer reads and saves. Get it from `sync_session`.
+
+    It saves over the connection that holds the lock: if it drops, the lock is
+    lost and nothing more can be saved.
+    """
+
+    def __init__(self, conn: Connection) -> None:
+        self._conn = conn
+
+    def coverage(self, dataset: Dataset) -> list[Coverage]:
+        """Return every window of the dataset that has been downloaded."""
+        rows = self._conn.execute(
+            """
+            SELECT station_id, window_start, window_end, last_queried_at, complete
+            FROM coverage
+            WHERE provider = %s AND dataset = %s
+            """,
+            (dataset.provider, dataset.name),
         )
-        for station_id, start, end, last_queried_at, complete in rows
-    ]
-
-
-def save_window(
-    conn: Connection,
-    coverage: Coverage,
-    observations: Sequence[Observation],
-) -> SaveResult:
-    """Save everything the source sent for a window, and its coverage row.
-
-    Either everything is saved or nothing is. Measurements that the source no
-    longer sends are kept. `observations` may be empty. Raises
-    InvalidObservations if a datetime is repeated or outside the window. `conn`
-    must come from `connect`, and only one process can be saving at a time.
-    """
-    window = coverage.window
-    _validate_observations(window, observations)
-    with conn.transaction():
-        stored = _read_observations(conn, window)
-        new = [o for o in observations if o.observed_at not in stored]
-        changed = [
-            Change(before=stored[o.observed_at], after=o)
-            for o in observations
-            if o.observed_at in stored and stored[o.observed_at] != o
+        return [
+            Coverage(
+                Window(dataset.provider, dataset.name, station_id, start, end),
+                last_queried_at,
+                complete,
+            )
+            for station_id, start, end, last_queried_at, complete in rows
         ]
-        sent = {o.observed_at for o in observations}
-        missing = [o for o in stored.values() if o.observed_at not in sent]
 
-        _write_observations(conn, window, new + [c.after for c in changed])
-        _write_coverage(conn, coverage)
-    return SaveResult(changed=changed, missing=missing)
+    def save(
+        self, window: Window, download: Download, queried_at: datetime
+    ) -> SaveResult:
+        """Save everything the source sent for a window, and its coverage row.
+
+        Either everything is saved or nothing is. Measurements that the source no
+        longer sends are kept. Raises InvalidObservations if a datetime is
+        repeated or outside the window.
+        """
+        coverage = Coverage(window, queried_at, download.complete)
+        observations = download.observations
+        _validate_observations(window, observations)
+        with self._conn.transaction():
+            stored = _read_observations(self._conn, window)
+            new = [o for o in observations if o.observed_at not in stored]
+            changed = [
+                Change(before=stored[o.observed_at], after=o)
+                for o in observations
+                if o.observed_at in stored and stored[o.observed_at] != o
+            ]
+            sent = {o.observed_at for o in observations}
+            missing = [o for o in stored.values() if o.observed_at not in sent]
+
+            _write_observations(self._conn, window, new + [c.after for c in changed])
+            _write_coverage(self._conn, coverage)
+        return SaveResult(changed=changed, missing=missing)
 
 
 def _validate_observations(window: Window, observations: Sequence[Observation]) -> None:

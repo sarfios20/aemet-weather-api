@@ -13,7 +13,6 @@ from datetime import UTC, datetime
 from typing import Any, Protocol
 
 import httpx
-from psycopg import Connection
 
 from weather import config, logs, store
 from weather.datasets import Dataset
@@ -40,30 +39,21 @@ class Source(Protocol):
 
 
 def run_pass(
-    conn: Connection,
+    session: store.SyncSession,
     source: Source,
     *,
     clock: Callable[[], datetime],
     sleep: Callable[[float], None],
 ) -> bool:
-    """Download and save every pending window. Return whether it all went well.
-
-    `conn` must come from `store.connect`. If another pass is running, this one
-    does nothing.
-    """
-    if not store.try_sync_lock(conn):
-        logger.info("another pass is running")
-        return True
-
-    pending = source.pending(store.read_coverage(conn, source.dataset), clock())
+    """Download and save every pending window. Return whether it all went well."""
+    pending = source.pending(session.coverage(source.dataset), clock())
     logger.info("pass started", extra={"data": {"pending": len(pending)}})
 
     saved = failed = unavailable_in_a_row = 0
     for window in pending:
         try:
             download = _fetch(source, window, sleep)
-            coverage = Coverage(window, clock(), download.complete)
-            result = store.save_window(conn, coverage, download.observations)
+            result = session.save(window, download, clock())
         except InvalidCredentials:
             logger.critical("invalid credentials", extra={"data": _fields(window)})
             failed += 1
@@ -161,12 +151,15 @@ def main() -> None:
     try:
         with (
             httpx.Client(timeout=config.HTTP_TIMEOUT_SECONDS) as client,
-            store.connect(os.environ["DATABASE_URL"]) as conn,
+            store.sync_session(os.environ["DATABASE_URL"]) as session,
         ):
             source = AemetAntartida(os.environ["AEMET_API_KEY"], client)
             ok = run_pass(
-                conn, source, clock=lambda: datetime.now(UTC), sleep=time.sleep
+                session, source, clock=lambda: datetime.now(UTC), sleep=time.sleep
             )
+    except store.SyncAlreadyRunning:
+        logger.info("another pass is running")
+        ok = True
     except Exception:
         logger.exception("pass crashed")
         ok = False

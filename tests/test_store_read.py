@@ -8,7 +8,7 @@ from psycopg import Connection
 from weather import store
 from weather.config import LOCAL_TIME_ZONE
 from weather.datasets import AEMET_ANTARTIDA
-from weather.models import Coverage, Observation, Window
+from weather.models import Download, Observation, Window
 from weather.query import Aggregation, Field, Query, parse_query
 
 NOW = datetime(2027, 1, 1, tzinfo=UTC)
@@ -20,7 +20,7 @@ def madrid(text: str) -> datetime:
 
 
 def save(
-    conn: Connection,
+    session: store.SyncSession,
     start: str,
     end: str,
     temperature: Callable[[int], float | None] = lambda i: 1.0,
@@ -45,7 +45,7 @@ def save(
         )
         for i in range(rows)
     ]
-    store.save_window(conn, Coverage(window, NOW, True), observations)
+    session.save(window, Download(observations, complete=True), NOW)
 
 
 def query(start: str, end: str, aggregation: str, *fields: Field) -> Query:
@@ -77,10 +77,12 @@ def samples(data: store.StationData) -> list[int]:
 
 
 @pytest.mark.parametrize("server_zone", ["UTC", "Europe/Madrid", "Asia/Tokyo"])
-def test_the_repeated_hour_is_two_buckets(conn: Connection, server_zone: str) -> None:
+def test_the_repeated_hour_is_two_buckets(
+    conn: Connection, session: store.SyncSession, server_zone: str
+) -> None:
     conn.execute(f"SET timezone TO '{server_zone}'")
     # Rows 0 to 5 are the first hour, 6 to 11 the second one, and so on.
-    save(conn, "2026-10-25T01:00:00", "2026-10-25T04:00:00", lambda i: i // 6)
+    save(session, "2026-10-25T01:00:00", "2026-10-25T04:00:00", lambda i: i // 6)
 
     data = read(conn, query("2026-10-25T01:00:00", "2026-10-25T04:00:00", "hourly"))
 
@@ -93,8 +95,10 @@ def test_the_repeated_hour_is_two_buckets(conn: Connection, server_zone: str) ->
     assert temperatures(data) == [0, 1, 2, 3]
 
 
-def test_the_skipped_hour_has_no_bucket(conn: Connection) -> None:
-    save(conn, "2026-03-29T01:00:00", "2026-03-29T04:00:00", lambda i: i // 6)
+def test_the_skipped_hour_has_no_bucket(
+    conn: Connection, session: store.SyncSession
+) -> None:
+    save(session, "2026-03-29T01:00:00", "2026-03-29T04:00:00", lambda i: i // 6)
 
     data = read(conn, query("2026-03-29T01:00:00", "2026-03-29T04:00:00", "hourly"))
 
@@ -143,6 +147,7 @@ def test_the_skipped_hour_has_no_bucket(conn: Connection) -> None:
 )
 def test_days_and_months_follow_madrid(
     conn: Connection,
+    session: store.SyncSession,
     server_zone: str,
     start: str,
     end: str,
@@ -150,17 +155,19 @@ def test_days_and_months_follow_madrid(
     expected: dict[str, int],
 ) -> None:
     conn.execute(f"SET timezone TO '{server_zone}'")
-    save(conn, start, end)
+    save(session, start, end)
 
     data = read(conn, query(start, end, aggregation))
 
     assert dict(zip(labels(data), samples(data), strict=True)) == expected
 
 
-def test_missing_values_do_not_count(conn: Connection) -> None:
+def test_missing_values_do_not_count(
+    conn: Connection, session: store.SyncSession
+) -> None:
     # First hour: 3, then five missing values. Second hour: all missing.
     save(
-        conn,
+        session,
         "2026-01-01T00:00:00",
         "2026-01-01T02:00:00",
         lambda i: 3.0 if i == 0 else None,
@@ -173,8 +180,10 @@ def test_missing_values_do_not_count(conn: Connection) -> None:
     assert samples(data) == [1, 0, 0]
 
 
-def test_a_cut_day_only_uses_the_requested_part(conn: Connection) -> None:
-    save(conn, "2026-01-01T00:00:00", "2026-01-02T00:00:00", lambda i: i // 72)
+def test_a_cut_day_only_uses_the_requested_part(
+    conn: Connection, session: store.SyncSession
+) -> None:
+    save(session, "2026-01-01T00:00:00", "2026-01-02T00:00:00", lambda i: i // 72)
 
     data = read(conn, query("2026-01-01T12:00:00", "2026-01-01T18:00:00", "daily"))
 
@@ -183,8 +192,10 @@ def test_a_cut_day_only_uses_the_requested_part(conn: Connection) -> None:
     assert samples(data) == [36]
 
 
-def test_without_aggregation_rows_are_returned_as_they_are(conn: Connection) -> None:
-    save(conn, "2026-01-01T00:00:00", "2026-01-01T01:00:00", lambda i: i)
+def test_without_aggregation_rows_are_returned_as_they_are(
+    conn: Connection, session: store.SyncSession
+) -> None:
+    save(session, "2026-01-01T00:00:00", "2026-01-01T01:00:00", lambda i: i)
 
     # `start` is included and `end` is not.
     data = read(
@@ -203,10 +214,12 @@ def test_without_aggregation_rows_are_returned_as_they_are(conn: Connection) -> 
 
 
 @pytest.mark.parametrize("aggregation", ["none", "daily"])
-def test_each_station_has_its_own_data(conn: Connection, aggregation: str) -> None:
+def test_each_station_has_its_own_data(
+    conn: Connection, session: store.SyncSession, aggregation: str
+) -> None:
     day = ("2026-01-01T00:00:00", "2026-01-02T00:00:00")
-    save(conn, *day, lambda i: 1.0)
-    save(conn, *day, lambda i: 99.0, station_id="89070")
+    save(session, *day, lambda i: 1.0)
+    save(session, *day, lambda i: 99.0, station_id="89070")
     asked = replace(query(*day, aggregation), station_ids=("89070", "89064"))
 
     second, first = store.read(conn, AEMET_ANTARTIDA, asked, NOW)
@@ -215,9 +228,11 @@ def test_each_station_has_its_own_data(conn: Connection, aggregation: str) -> No
     assert (first.station_id, set(temperatures(first))) == ("89064", {1.0})
 
 
-def test_what_was_never_downloaded_is_reported(conn: Connection) -> None:
-    save(conn, "2026-02-01T00:00:00", "2026-03-01T00:00:00")
-    save(conn, "2026-04-01T00:00:00", "2026-05-01T00:00:00")
+def test_what_was_never_downloaded_is_reported(
+    conn: Connection, session: store.SyncSession
+) -> None:
+    save(session, "2026-02-01T00:00:00", "2026-03-01T00:00:00")
+    save(session, "2026-04-01T00:00:00", "2026-05-01T00:00:00")
 
     asked = query("2026-01-15T00:00:00", "2026-06-01T00:00:00", "monthly")
     data = read(conn, asked, now=madrid("2026-05-10T00:00:00").astimezone(UTC))
@@ -230,9 +245,11 @@ def test_what_was_never_downloaded_is_reported(conn: Connection) -> None:
     ]
 
 
-def test_an_empty_month_already_downloaded_is_not_reported(conn: Connection) -> None:
+def test_an_empty_month_already_downloaded_is_not_reported(
+    conn: Connection, session: store.SyncSession
+) -> None:
     month = ("2026-06-01T00:00:00", "2026-07-01T00:00:00")
-    save(conn, *month)
+    save(session, *month)
     conn.execute("DELETE FROM observations")
 
     data = read(conn, query(*month, "monthly"))

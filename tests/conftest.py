@@ -30,3 +30,10 @@ def conn(database_url: str) -> Iterator[Connection]:
         conn.execute("DROP TABLE IF EXISTS observations, coverage")
         conn.execute(SCHEMA.read_text())
         yield conn
+
+
+@pytest.fixture
+def session(conn: Connection, database_url: str) -> Iterator[store.SyncSession]:
+    """What saves, next to the connection that checks what was saved."""
+    with store.sync_session(database_url) as session:
+        yield session

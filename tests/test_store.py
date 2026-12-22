@@ -4,8 +4,8 @@ import psycopg
 import pytest
 from psycopg import Connection
 
-from weather.models import Coverage, Observation, Window
-from weather.store import Change, InvalidObservations, save_window
+from weather.models import Download, Observation, Window
+from weather.store import Change, InvalidObservations, SyncSession
 
 START = datetime(2026, 1, 1, tzinfo=UTC)
 END = datetime(2026, 2, 1, tzinfo=UTC)
@@ -38,7 +38,7 @@ def stored_coverage(conn: Connection) -> list[tuple]:
 
 
 def test_downloading_again_updates_what_changed_and_keeps_the_rest(
-    conn: Connection,
+    conn: Connection, session: SyncSession
 ) -> None:
     same, before, withdrawn, new = (START + timedelta(minutes=10 * i) for i in range(4))
     first = [
@@ -52,8 +52,8 @@ def test_downloading_again_updates_what_changed_and_keeps_the_rest(
         observation(new, -3.0),
     ]
 
-    save_window(conn, Coverage(JANUARY, FIRST_QUERY, complete=False), first)
-    result = save_window(conn, Coverage(JANUARY, SECOND_QUERY, complete=True), second)
+    session.save(JANUARY, Download(first, complete=False), FIRST_QUERY)
+    result = session.save(JANUARY, Download(second, complete=True), SECOND_QUERY)
 
     assert result.changed == [Change(before=first[1], after=second[1])]
     assert result.missing == [first[2]]
@@ -66,31 +66,33 @@ def test_downloading_again_updates_what_changed_and_keeps_the_rest(
     assert stored_coverage(conn) == [(START, END, SECOND_QUERY, True)]
 
 
-def test_an_empty_window_is_recorded_as_queried(conn: Connection) -> None:
-    save_window(conn, Coverage(JANUARY, FIRST_QUERY, complete=False), [])
+def test_an_empty_window_is_recorded_as_queried(
+    conn: Connection, session: SyncSession
+) -> None:
+    session.save(JANUARY, Download([], complete=False), FIRST_QUERY)
 
     assert stored_coverage(conn) == [(START, END, FIRST_QUERY, False)]
 
 
 def test_the_first_measurement_of_the_next_month_is_not_missing(
-    conn: Connection,
+    session: SyncSession,
 ) -> None:
     midnight = [observation(END, -1.0)]
-    save_window(conn, Coverage(FEBRUARY, FIRST_QUERY, complete=False), midnight)
+    session.save(FEBRUARY, Download(midnight, complete=False), FIRST_QUERY)
 
-    result = save_window(conn, Coverage(JANUARY, FIRST_QUERY, complete=False), [])
+    result = session.save(JANUARY, Download([], complete=False), FIRST_QUERY)
 
     assert result.missing == []
 
 
-def test_no_measurement_is_saved_if_coverage_fails(conn: Connection) -> None:
+def test_no_measurement_is_saved_if_coverage_fails(
+    conn: Connection, session: SyncSession
+) -> None:
     conn.execute("ALTER TABLE coverage ADD CONSTRAINT always_fails CHECK (false)")
 
     with pytest.raises(psycopg.errors.CheckViolation):
-        save_window(
-            conn,
-            Coverage(JANUARY, FIRST_QUERY, complete=False),
-            [observation(START, -1.0)],
+        session.save(
+            JANUARY, Download([observation(START, -1.0)], complete=False), FIRST_QUERY
         )
 
     assert stored_temperatures(conn) == []
@@ -104,9 +106,9 @@ def test_no_measurement_is_saved_if_coverage_fails(conn: Connection) -> None:
     ],
 )
 def test_invalid_measurements_are_rejected(
-    conn: Connection, observed_at: list[datetime], error: str
+    session: SyncSession, observed_at: list[datetime], error: str
 ) -> None:
     observations = [observation(moment, -1.0) for moment in observed_at]
 
     with pytest.raises(InvalidObservations, match=error):
-        save_window(conn, Coverage(JANUARY, FIRST_QUERY, complete=False), observations)
+        session.save(JANUARY, Download(observations, complete=False), FIRST_QUERY)
