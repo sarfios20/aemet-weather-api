@@ -13,7 +13,7 @@ CREATE TABLE observations (
 );
 
 -- One row per window already downloaded. In the Antarctic dataset a window is
--- one station and one month in UTC.
+-- one station and one calendar month in Madrid.
 CREATE TABLE coverage (
     provider        text        NOT NULL,
     dataset         text        NOT NULL,

@@ -1,7 +1,9 @@
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -16,8 +18,17 @@ from weather.sources.errors import (
 )
 
 NOW = datetime(2026, 12, 22, 6, 0, 10, tzinfo=UTC)
-START = datetime(2026, 1, 1, tzinfo=UTC)
-JANUARY = Window("aemet", "antartida", "89064", START, datetime(2026, 2, 1, tzinfo=UTC))
+MADRID = ZoneInfo("Europe/Madrid")
+
+
+def madrid_month(month: int) -> Window:
+    """A month of 2026, from local midnight to local midnight."""
+    start = datetime(2026, month, 1, tzinfo=MADRID).astimezone(UTC)
+    end = datetime(2026, month + 1, 1, tzinfo=MADRID).astimezone(UTC)
+    return Window("aemet", "antartida", "89064", start, end)
+
+
+JANUARY = madrid_month(1)
 # Recorded from AEMET on 2026-12-22: two normal rows and one without
 # temperature or pressure.
 ROWS = json.loads(
@@ -46,13 +57,32 @@ def test_first_load_asks_for_every_month_most_recent_first() -> None:
     windows = sending([]).pending([], NOW)
 
     assert len(windows) == 72  # 36 months, 2 stations
-    december = datetime(2026, 12, 1, tzinfo=UTC), datetime(2027, 1, 1, tzinfo=UTC)
+    # Midnight in Madrid is 23:00 UTC of the day before.
+    december = (
+        datetime(2026, 11, 30, 23, tzinfo=UTC),
+        datetime(2026, 12, 31, 23, tzinfo=UTC),
+    )
     assert [(w.station_id, w.start, w.end) for w in windows[:2]] == [
         ("89064", *december),
         ("89070", *december),
     ]
-    assert windows[-1].start == datetime(2024, 1, 1, tzinfo=UTC)
-    assert windows[-1].end == datetime(2024, 2, 1, tzinfo=UTC)
+    assert windows[-1].start == datetime(2023, 12, 31, 23, tzinfo=UTC)
+    assert windows[-1].end == datetime(2024, 1, 31, 23, tzinfo=UTC)
+
+
+def test_months_have_no_gaps_or_overlaps_across_dst() -> None:
+    windows = [w for w in sending([]).pending([], NOW) if w.station_id == "89064"]
+
+    for later, earlier in pairwise(windows):
+        assert earlier.end == later.start
+
+
+def test_a_new_month_starts_at_midnight_in_madrid() -> None:
+    before = datetime(2026, 12, 31, 22, 59, tzinfo=UTC)
+    after = datetime(2026, 12, 31, 23, 0, tzinfo=UTC)
+
+    assert sending([]).pending([], before)[0].end == after
+    assert sending([]).pending([], after)[0].start == after
 
 
 @pytest.mark.parametrize(
@@ -85,8 +115,8 @@ def test_rows_are_translated() -> None:
         (o.observed_at, o.temperature, o.pressure, o.wind_speed)
         for o in download.observations
     ] == [
-        (START, 1.1, 993.0, 3.6),
-        (START + timedelta(minutes=10), 1.1, 993.0, 3.2),
+        (datetime(2026, 1, 1, 0, 0, tzinfo=UTC), 1.1, 993.0, 3.6),
+        (datetime(2026, 1, 1, 0, 10, tzinfo=UTC), 1.1, 993.0, 3.2),
         (datetime(2026, 1, 15, 16, tzinfo=UTC), None, None, 2.5),
     ]
     assert [o.raw for o in download.observations] == ROWS
@@ -104,23 +134,32 @@ def test_the_request_leaves_out_the_next_month_and_protects_the_key() -> None:
 
     api, data = requests
     assert api.url.path.endswith(
-        "/fechaini/2026-01-01T00:00:00UTC/fechafin/2026-01-31T23:59:59UTC/estacion/89064"
+        "/fechaini/2025-12-31T23:00:00UTC/fechafin/2026-01-31T22:59:59UTC/estacion/89064"
     )
     assert api.headers["api_key"] == "secret"
     assert "secret" not in str(api.url)
     assert "api_key" not in data.headers
 
 
-@pytest.mark.parametrize(("missing_rows", "complete"), [(0, True), (1, False)])
+@pytest.mark.parametrize(
+    ("month", "expected_rows"),
+    [
+        pytest.param(1, 4464, id="January"),
+        pytest.param(3, 4458, id="March, one hour less"),
+        pytest.param(10, 4470, id="October, one hour more"),
+    ],
+)
 def test_a_month_is_complete_when_every_row_arrives(
-    missing_rows: int, complete: bool
+    month: int, expected_rows: int
 ) -> None:
+    window = madrid_month(month)
     rows = [
-        ROWS[0] | {"fhora": (START + timedelta(minutes=10 * i)).isoformat()}
-        for i in range(4464 - missing_rows)
+        ROWS[0] | {"fhora": (window.start + timedelta(minutes=10 * i)).isoformat()}
+        for i in range(expected_rows)
     ]
 
-    assert sending(rows).fetch(JANUARY).complete is complete
+    assert sending(rows).fetch(window).complete
+    assert not sending(rows[:-1]).fetch(window).complete
 
 
 def test_no_data_is_an_empty_month() -> None:

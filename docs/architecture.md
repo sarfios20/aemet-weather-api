@@ -33,6 +33,27 @@ Measured on 2026-12-21. Details in `aemet-cadence.md`.
 - We do not treat the data as immutable. AEMET has described data from its
   Antarctic campaigns as provisional, and each row carries a quality flag.
 
+## Time zones
+
+Inside, every datetime is an instant in UTC. Madrid time decides where months,
+days and hours begin.
+
+```
+AEMET (UTC) → Postgres (UTC) → grouped by Madrid time → response (Madrid, with offset)
+client (Madrid or any offset) → UTC → lookup in Postgres
+```
+
+An instant exists only once in UTC. In Madrid time without an offset, 02:30 on 25
+October 2026 is two different instants.
+
+| Rule | Where |
+|---|---|
+| Downloaded months run from midnight to midnight in Madrid | `aemet_antartida.py` |
+| Naive datetimes, or datetimes in another zone, are rejected inside | `models.py` |
+| The Postgres session is in UTC, whatever the server's time zone | `store.py` |
+| Input without an offset is Madrid time | `query.py` |
+| Hours, days and months are grouped by Madrid time | `store.py` |
+
 ## Postgres
 
 The synchronizer writes and the API reads. There are two tables, defined in
@@ -69,16 +90,18 @@ Client requests never write here.
 
 | Station | Start | End | Last queried | Complete |
 |---|---|---|---|---|
-| `89064` | 2026-02-01 | 2026-03-01 | 2026-12-22 06:00 | yes |
-| `89064` | 2026-03-01 | 2026-04-01 | 2026-12-22 06:01 | no |
+| `89064` | 2026-02-01 00:00+01:00 | 2026-03-01 00:00+01:00 | 2026-12-22 07:00+01:00 | yes |
+| `89064` | 2026-03-01 00:00+01:00 | 2026-04-01 00:00+02:00 | 2026-12-22 07:01+01:00 | no |
 
-- There is one row per station and month. Months are in UTC and do not overlap.
+- There is one row per station and month. Months follow Madrid time and do not
+  overlap. The table above is in Madrid time; Postgres stores the instants.
   Downloading a month again updates its row. The row and that month's
   measurements are saved in the same transaction.
 - The measurements are not here. They are in `observations`, one row every 10
   minutes, so clients can request any range, not only whole months.
 - `Complete` means that the month has ended and every row arrived. January is
-  31 × 24 × 6 = 4,464 rows. Months are in UTC, so DST does not affect this count.
+  31 × 24 × 6 = 4,464 rows. March has one hour less because of DST, 4,458 rows,
+  and October one hour more, 4,470.
 
 The table also stores the provider and the dataset, as `observations` does.
 Another source can use a different period instead of a month. The general name
@@ -144,7 +167,7 @@ when a chunk is complete and how often to check it again.
 
 ### Antarctica
 
-A window is one station and one month in UTC. We load from January 2024 onwards,
+A window is one station and one calendar month in Madrid. We load from January 2024 onwards,
 most recent first. The list of months is computed from that date to the current
 month and compared with the coverage:
 
@@ -155,7 +178,8 @@ month and compared with the coverage:
 | Complete | After 7 days, in case AEMET corrects something |
 
 A month is complete if it has ended and has one row for every 10 minutes: January
-has 4,464. On the first load there is no coverage and every month is due. With
+has 4,464. AEMET accepts these months in one call, including October, which has an
+extra hour. On the first load there is no coverage and every month is due. With
 today's data that is about 28 downloads per day.
 
 The intervals count calendar days in UTC, not hours. Otherwise a job that starts

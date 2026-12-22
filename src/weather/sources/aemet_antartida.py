@@ -3,7 +3,7 @@
 import json
 import math
 from collections.abc import Iterator, Mapping, Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -12,6 +12,7 @@ from weather.config import (
     AEMET_ANTARTIDA_FIRST_MONTH,
     AEMET_ANTARTIDA_RECHECK_COMPLETE_DAYS,
     AEMET_ANTARTIDA_RECHECK_INCOMPLETE_DAYS,
+    LOCAL_TIME_ZONE,
 )
 from weather.datasets import AEMET_ANTARTIDA
 from weather.models import Coverage, Download, Observation, Window
@@ -30,7 +31,7 @@ TIME_BETWEEN_ROWS = timedelta(minutes=10)
 
 
 class AemetAntartida:
-    """The source. A window is one station and one calendar month in UTC."""
+    """The source. A window is one station and one calendar month in Madrid."""
 
     dataset = AEMET_ANTARTIDA
 
@@ -80,12 +81,19 @@ class AemetAntartida:
 
 
 def _windows_until(now: datetime) -> Iterator[Window]:
-    start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    # Local midnight to local midnight, so a month with a clock change has one
+    # hour more or less.
+    local_now = now.astimezone(LOCAL_TIME_ZONE)
+    start = local_now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     end = _next_month(start)
     while start >= AEMET_ANTARTIDA_FIRST_MONTH:
         for station_id in AEMET_ANTARTIDA.station_ids:
             yield Window(
-                AEMET_ANTARTIDA.provider, AEMET_ANTARTIDA.name, station_id, start, end
+                AEMET_ANTARTIDA.provider,
+                AEMET_ANTARTIDA.name,
+                station_id,
+                start.astimezone(UTC),
+                end.astimezone(UTC),
             )
         end = start
         start = (start - timedelta(days=1)).replace(day=1)

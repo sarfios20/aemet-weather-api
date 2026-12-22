@@ -1,9 +1,14 @@
 """Settings that can be tuned without touching the code that uses them."""
 
-from datetime import UTC, datetime
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+# The time zone of our users. Their hours, days and months follow it. Inside,
+# every datetime is in UTC.
+LOCAL_TIME_ZONE = ZoneInfo("Europe/Madrid")
 
 # Antarctic data is loaded from this month onwards.
-AEMET_ANTARTIDA_FIRST_MONTH = datetime(2024, 1, 1, tzinfo=UTC)
+AEMET_ANTARTIDA_FIRST_MONTH = datetime(2024, 1, 1, tzinfo=LOCAL_TIME_ZONE)
 
 # Days before asking AEMET again for a month. Incomplete ones may still be
 # published. Complete ones are checked in case AEMET corrects something.
