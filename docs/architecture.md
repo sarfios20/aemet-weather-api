@@ -136,7 +136,7 @@ A source implements two functions:
 - `pending(coverage, now)` returns the list of windows to download. It only
   computes: it calls neither AEMET nor Postgres.
 - `fetch(window)` requests that window and returns the observations in our
-  format.
+  format, and whether the window is complete.
 
 `sync.py` goes through the list without knowing whether the windows are months,
 days or hours. The source decides the size of each chunk, how far back to go,
@@ -157,6 +157,11 @@ month and compared with the coverage:
 A month is complete if it has ended and has one row for every 10 minutes: January
 has 4,464. On the first load there is no coverage and every month is due. With
 today's data that is about 28 downloads per day.
+
+The intervals count calendar days in UTC, not hours. Otherwise a job that starts
+a few seconds earlier than the day before would skip a day.
+
+AEMET sends missing values as the text `"NaN"`. They are stored as null.
 
 Nothing is deleted when the interval expires: the API serves the stored data
 until something new arrives. The intervals are configured per source.

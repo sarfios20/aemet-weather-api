@@ -1,6 +1,6 @@
 """The data that sources produce and the store saves."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -42,6 +42,26 @@ class Observation:
 
     def __post_init__(self) -> None:
         _require_utc("observed_at", self.observed_at)
+
+
+@dataclass(frozen=True)
+class Download:
+    """Everything a source sent for a window."""
+
+    observations: Sequence[Observation]
+    complete: bool  # the window has ended and every row arrived
+
+
+@dataclass(frozen=True)
+class Coverage:
+    """When a window was last downloaded, and whether it was complete."""
+
+    window: Window
+    last_queried_at: datetime
+    complete: bool
+
+    def __post_init__(self) -> None:
+        _require_utc("last_queried_at", self.last_queried_at)
 
 
 def _require_utc(name: str, value: datetime) -> None:
