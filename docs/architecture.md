@@ -131,7 +131,7 @@ Coverage is read once, at the start of the pass.
 | `sources/aemet_antartida.py` | Know about AEMET: which windows are due, how to request them and how to translate them |
 | `store.py` | Save to Postgres. It is the same file the API uses |
 
-A source implements two functions:
+A source says which dataset it downloads and implements two functions:
 
 - `pending(coverage, now)` returns the list of windows to download. It only
   computes: it calls neither AEMET nor Postgres.
@@ -286,8 +286,8 @@ What gets logged:
     and whether anything was still to be loaded.
   - **Synchronizer pass:** start, end, whether it succeeded, windows pending,
     downloaded and failed.
-  - **Download:** source, station, window, status code, duration, attempt and
-    rows.
+  - **Download:** source, station, window, duration, attempt, rows and whether it
+    is complete. If it fails, the error, which includes AEMET's status code.
   - **Correction:** if AEMET changes or stops sending measurements we already
     stored, one line per window with the number of rows and an example. For
     changes, with the old and new values.
