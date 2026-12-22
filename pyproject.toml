@@ -3,7 +3,9 @@ name = "aemet-weather-api"
 version = "0.1.0"
 description = "Historical weather data from AEMET's Antarctic stations"
 requires-python = ">=3.13"
-dependencies = []
+dependencies = [
+    "psycopg[binary]>=3.3.10",
+]
 
 [dependency-groups]
 dev = ["pytest", "ruff"]

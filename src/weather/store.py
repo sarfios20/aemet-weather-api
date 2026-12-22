@@ -1,0 +1,163 @@
+"""All the queries to Postgres."""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+
+from psycopg import Connection
+from psycopg.rows import class_row
+from psycopg.types.json import Jsonb
+
+from weather.models import Observation, Window
+
+
+@dataclass(frozen=True)
+class Change:
+    """A stored measurement that the source has corrected."""
+
+    before: Observation
+    after: Observation
+
+
+@dataclass(frozen=True)
+class SaveResult:
+    """What saving a window did, so that the caller can log it."""
+
+    inserted: int
+    changed: Sequence[Change]
+    missing: Sequence[Observation]  # stored, but no longer sent by the source
+
+
+def connect(database_url: str) -> Connection:
+    """Open a connection that returns every datetime in UTC.
+
+    It is in autocommit mode: each statement is saved on its own, except inside
+    `conn.transaction()`.
+    """
+    return Connection.connect(database_url, autocommit=True, options="-c timezone=UTC")
+
+
+def save_window(
+    conn: Connection,
+    window: Window,
+    observations: Sequence[Observation],
+    *,
+    queried_at: datetime,
+    complete: bool,
+) -> SaveResult:
+    """Save everything the source sent for a window, and its coverage row.
+
+    Either everything is saved or nothing is. Measurements that the source no
+    longer sends are kept. `observations` may be empty, but it cannot contain
+    repeated datetimes or datetimes outside the window. `conn` must come from
+    `connect`, and only one process can be saving at a time.
+    """
+    _require_unique_and_inside(window, observations)
+    with conn.transaction():
+        stored = _read_observations(conn, window)
+        new = [o for o in observations if o.observed_at not in stored]
+        changed = [
+            Change(before=stored[o.observed_at], after=o)
+            for o in observations
+            if o.observed_at in stored and stored[o.observed_at] != o
+        ]
+        sent = {o.observed_at for o in observations}
+        missing = [o for o in stored.values() if o.observed_at not in sent]
+
+        _write_observations(conn, window, new + [c.after for c in changed])
+        _write_coverage(conn, window, queried_at, complete)
+    return SaveResult(inserted=len(new), changed=changed, missing=missing)
+
+
+def _require_unique_and_inside(
+    window: Window, observations: Sequence[Observation]
+) -> None:
+    seen = set()
+    for observation in observations:
+        observed_at = observation.observed_at
+        if not window.start <= observed_at < window.end:
+            raise ValueError(f"{observed_at} is outside {window}")
+        if observed_at in seen:
+            raise ValueError(f"{observed_at} is repeated in {window}")
+        seen.add(observed_at)
+
+
+def _read_observations(conn: Connection, window: Window) -> dict[datetime, Observation]:
+    with conn.cursor(row_factory=class_row(Observation)) as cursor:
+        cursor.execute(
+            """
+            SELECT observed_at, temperature, pressure, wind_speed, raw
+            FROM observations
+            WHERE provider = %s AND dataset = %s AND station_id = %s
+              AND observed_at >= %s AND observed_at < %s
+            ORDER BY observed_at
+            """,
+            (
+                window.provider,
+                window.dataset,
+                window.station_id,
+                window.start,
+                window.end,
+            ),
+        )
+        return {observation.observed_at: observation for observation in cursor}
+
+
+def _write_observations(
+    conn: Connection, window: Window, observations: Sequence[Observation]
+) -> None:
+    with conn.cursor() as cursor:
+        cursor.executemany(
+            """
+            INSERT INTO observations (
+                provider, dataset, station_id, observed_at,
+                temperature, pressure, wind_speed, raw
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (provider, dataset, station_id, observed_at) DO UPDATE SET
+                temperature = excluded.temperature,
+                pressure = excluded.pressure,
+                wind_speed = excluded.wind_speed,
+                raw = excluded.raw
+            """,
+            [
+                (
+                    window.provider,
+                    window.dataset,
+                    window.station_id,
+                    o.observed_at,
+                    o.temperature,
+                    o.pressure,
+                    o.wind_speed,
+                    Jsonb(o.raw),
+                )
+                for o in observations
+            ],
+        )
+
+
+def _write_coverage(
+    conn: Connection, window: Window, queried_at: datetime, complete: bool
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO coverage (
+            provider, dataset, station_id, window_start, window_end,
+            last_queried_at, complete
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        ON CONFLICT (provider, dataset, station_id, window_start) DO UPDATE SET
+            window_end = excluded.window_end,
+            last_queried_at = excluded.last_queried_at,
+            complete = excluded.complete
+        """,
+        (
+            window.provider,
+            window.dataset,
+            window.station_id,
+            window.start,
+            window.end,
+            queried_at,
+            complete,
+        ),
+    )
