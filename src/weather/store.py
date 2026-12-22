@@ -52,7 +52,7 @@ def save_window(
     repeated datetimes or datetimes outside the window. `conn` must come from
     `connect`, and only one process can be saving at a time.
     """
-    _require_unique_and_inside(window, observations)
+    _validate_observations(window, observations)
     with conn.transaction():
         stored = _read_observations(conn, window)
         new = [o for o in observations if o.observed_at not in stored]
@@ -69,9 +69,7 @@ def save_window(
     return SaveResult(inserted=len(new), changed=changed, missing=missing)
 
 
-def _require_unique_and_inside(
-    window: Window, observations: Sequence[Observation]
-) -> None:
+def _validate_observations(window: Window, observations: Sequence[Observation]) -> None:
     seen = set()
     for observation in observations:
         observed_at = observation.observed_at
