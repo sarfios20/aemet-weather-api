@@ -399,9 +399,16 @@ those dates. Automated tests never call the real AEMET.
 |---|---|
 | Traffic | More API replicas |
 | Stations in one source | Configuration |
-| Sources | Another implementation of the two functions |
-| Providers | The same, with their own key and limit. One synchronizer per provider if a single one cannot keep up |
+| Fields of the same measurement, such as humidity | A new column, filled from `raw` without downloading again |
+| Sources that measure the same | Another implementation of the two functions, and a parameter in the API to choose the dataset |
+| Sources that measure something else, such as air quality | Their own table and endpoint, as well as the two functions |
+| Providers | Their own key and limit. One synchronizer per provider if a single one cannot keep up |
 | Volume | Partition the observations table by date |
+
+Data is grouped by what it measures, not by who provides it. Sources that measure
+the same share a table and an endpoint, and each one is translated to our names
+and units when it is downloaded. Today the three fields are fixed in the table,
+the queries and the API response, so a new field needs changes in all of them.
 
 We have checked that two other AEMET sources fit the same interface:
 

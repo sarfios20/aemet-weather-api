@@ -1,4 +1,4 @@
--- One row per measurement, as the source sent it, without aggregation.
+ -- One row per measurement, as the source sent it, without aggregation.
 CREATE TABLE observations (
     provider    text        NOT NULL,
     dataset     text        NOT NULL,
