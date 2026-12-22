@@ -9,3 +9,17 @@ AEMET_ANTARTIDA_FIRST_MONTH = datetime(2024, 1, 1, tzinfo=UTC)
 # published. Complete ones are checked in case AEMET corrects something.
 AEMET_ANTARTIDA_RECHECK_INCOMPLETE_DAYS = 1
 AEMET_ANTARTIDA_RECHECK_COMPLETE_DAYS = 7
+
+# AEMET allows 40 requests per minute, and each download takes two.
+SECONDS_BETWEEN_DOWNLOADS = 3
+HTTP_TIMEOUT_SECONDS = 30
+
+# A failed download is tried again after about 5, 10 and 20 seconds, or after a
+# minute if the provider says we are calling too much.
+DOWNLOAD_ATTEMPTS = 4
+RETRY_BASE_SECONDS = 5
+RATE_LIMIT_PAUSE_SECONDS = 60
+
+# After this many windows in a row without an answer, the provider is down and
+# the rest is left for the next pass.
+MAX_UNAVAILABLE_IN_A_ROW = 3

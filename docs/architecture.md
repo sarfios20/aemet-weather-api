@@ -186,9 +186,14 @@ A failure never deletes or overwrites stored data.
 | Failure | What it does |
 |---|---|
 | Timeout, network error, 5xx or invalid JSON | Retries with increasing, randomized waits. After several attempts it leaves the window for the next pass |
-| 429 | Pauses all calls to that provider |
+| 429 | Pauses all calls to that provider, then retries |
+| Three windows in a row without an answer | Ends the pass with an error. The provider is down, and the next pass continues |
+| Any other response we do not understand | Does not retry. Logs it and continues with the next window |
 | 401 or 403 | Logs a critical error and exits with an error: the key is not valid. Azure retries it a limited number of times and then waits until the next day |
 | "No data" (HTTP 200 with `estado` 404) | Not a failure. Saves the window as empty |
+
+If any window fails, the pass exits with an error so that Azure retries it. The
+retry only requests the windows that are still due.
 
 ## API
 

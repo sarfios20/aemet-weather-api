@@ -32,6 +32,8 @@ TIME_BETWEEN_ROWS = timedelta(minutes=10)
 class AemetAntartida:
     """The source. A window is one station and one calendar month in UTC."""
 
+    dataset = AEMET_ANTARTIDA
+
     def __init__(self, api_key: str, client: httpx.Client) -> None:
         self._api_key = api_key
         self._client = client

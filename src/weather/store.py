@@ -8,7 +8,11 @@ from psycopg import Connection
 from psycopg.rows import class_row
 from psycopg.types.json import Jsonb
 
-from weather.models import Observation, Window
+from weather.datasets import Dataset
+from weather.models import Coverage, Observation, Window
+
+# Any number works, as long as nothing else in this database uses it.
+SYNC_LOCK_ID = 1
 
 
 @dataclass(frozen=True)
@@ -35,6 +39,36 @@ def connect(database_url: str) -> Connection:
     `conn.transaction()`.
     """
     return Connection.connect(database_url, autocommit=True, options="-c timezone=UTC")
+
+
+def try_sync_lock(conn: Connection) -> bool:
+    """Take the lock that only one synchronizer can hold. False if it is taken.
+
+    It is held until `conn` closes, so save over the same connection: if it
+    drops, the lock is lost and nothing more can be saved.
+    """
+    row = conn.execute("SELECT pg_try_advisory_lock(%s)", (SYNC_LOCK_ID,)).fetchone()
+    return row[0]
+
+
+def read_coverage(conn: Connection, dataset: Dataset) -> list[Coverage]:
+    """Return every window of the dataset that has been downloaded."""
+    rows = conn.execute(
+        """
+        SELECT station_id, window_start, window_end, last_queried_at, complete
+        FROM coverage
+        WHERE provider = %s AND dataset = %s
+        """,
+        (dataset.provider, dataset.name),
+    )
+    return [
+        Coverage(
+            Window(dataset.provider, dataset.name, station_id, start, end),
+            last_queried_at,
+            complete,
+        )
+        for station_id, start, end, last_queried_at, complete in rows
+    ]
 
 
 def save_window(
