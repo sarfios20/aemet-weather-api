@@ -29,9 +29,8 @@ class Change:
 
 @dataclass(frozen=True)
 class SaveResult:
-    """What saving a window did, so that the caller can log it."""
+    """What the source corrected, so that the caller can log it."""
 
-    inserted: int
     changed: Sequence[Change]
     missing: Sequence[Observation]  # stored, but no longer sent by the source
 
@@ -102,7 +101,7 @@ def save_window(
 
         _write_observations(conn, window, new + [c.after for c in changed])
         _write_coverage(conn, coverage)
-    return SaveResult(inserted=len(new), changed=changed, missing=missing)
+    return SaveResult(changed=changed, missing=missing)
 
 
 def _validate_observations(window: Window, observations: Sequence[Observation]) -> None:

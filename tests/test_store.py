@@ -55,7 +55,6 @@ def test_downloading_again_updates_what_changed_and_keeps_the_rest(
     save_window(conn, Coverage(JANUARY, FIRST_QUERY, complete=False), first)
     result = save_window(conn, Coverage(JANUARY, SECOND_QUERY, complete=True), second)
 
-    assert result.inserted == 1
     assert result.changed == [Change(before=first[1], after=second[1])]
     assert result.missing == [first[2]]
     assert stored_temperatures(conn) == [
