@@ -1,18 +1,28 @@
 """All the queries to Postgres."""
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
 from psycopg import Connection
-from psycopg.rows import class_row
+from psycopg.rows import class_row, dict_row
 from psycopg.types.json import Jsonb
 
+from weather.config import LOCAL_TIME_ZONE
 from weather.datasets import Dataset
 from weather.models import Coverage, Observation, Window
+from weather.query import Aggregation, Field, Query
 
 # Any number works, as long as nothing else in this database uses it.
 SYNC_LOCK_ID = 1
+
+# For each aggregation, the unit that `date_trunc` cuts by and the time from one
+# bucket to the next.
+BUCKETS = {
+    Aggregation.HOURLY: ("hour", "1 hour"),
+    Aggregation.DAILY: ("day", "1 day"),
+    Aggregation.MONTHLY: ("month", "1 month"),
+}
 
 
 class InvalidObservations(Exception):
@@ -33,6 +43,29 @@ class SaveResult:
 
     changed: Sequence[Change]
     missing: Sequence[Observation]  # stored, but no longer sent by the source
+
+
+@dataclass(frozen=True)
+class Point:
+    """One row of an answer: a measurement, or the means of a bucket."""
+
+    starts_at: datetime  # in UTC
+    values: Mapping[Field, float | None]
+    samples: Mapping[Field, int] | None  # values behind each mean, if it is one
+
+
+@dataclass(frozen=True)
+class Period:
+    """`start` is included and `end` is not. Both are in UTC."""
+
+    start: datetime
+    end: datetime
+
+
+@dataclass(frozen=True)
+class StationData:
+    points: Sequence[Point]
+    not_loaded: Sequence[Period]  # parts of the range never downloaded
 
 
 def connect(database_url: str) -> Connection:
@@ -193,3 +226,135 @@ def _write_coverage(conn: Connection, coverage: Coverage) -> None:
             coverage.complete,
         ),
     )
+
+
+def read_station(
+    conn: Connection, dataset: Dataset, station_id: str, query: Query, now: datetime
+) -> StationData:
+    """Return what a query asks for from one of its stations.
+
+    `now` must be in UTC. What comes after it is not reported as not loaded.
+    """
+    # Coverage goes first. If a window is saved between the two reads, the answer
+    # says that data it already has is not loaded, never the opposite.
+    not_loaded = _read_not_loaded(conn, dataset, station_id, query, now)
+    if query.aggregation == Aggregation.NONE:
+        points = _read_measurements(conn, dataset, station_id, query)
+    else:
+        points = _read_means(conn, dataset, station_id, query)
+    return StationData(points, not_loaded)
+
+
+def _read_not_loaded(
+    conn: Connection, dataset: Dataset, station_id: str, query: Query, now: datetime
+) -> list[Period]:
+    windows = conn.execute(
+        """
+        SELECT window_start, window_end
+        FROM coverage
+        WHERE provider = %s AND dataset = %s AND station_id = %s
+          AND window_end > %s AND window_start < %s
+        ORDER BY window_start
+        """,
+        (dataset.provider, dataset.name, station_id, query.start, query.end),
+    )
+    return _gaps(windows, query.start, min(query.end, now))
+
+
+def _gaps(
+    windows: Iterable[tuple[datetime, datetime]], start: datetime, end: datetime
+) -> list[Period]:
+    """Return the parts of a range that no window covers. They must be sorted."""
+    gaps = []
+    covered_until = start
+    for window_start, window_end in windows:
+        if window_start > covered_until:
+            gaps.append(Period(covered_until, window_start))
+        covered_until = window_end
+    if covered_until < end:
+        gaps.append(Period(covered_until, end))
+    return gaps
+
+
+def _read_measurements(
+    conn: Connection, dataset: Dataset, station_id: str, query: Query
+) -> list[Point]:
+    with conn.cursor(row_factory=dict_row) as cursor:
+        cursor.execute(
+            """
+            SELECT observed_at, temperature, pressure, wind_speed
+            FROM observations
+            WHERE provider = %s AND dataset = %s AND station_id = %s
+              AND observed_at >= %s AND observed_at < %s
+            ORDER BY observed_at
+            """,
+            (dataset.provider, dataset.name, station_id, query.start, query.end),
+        )
+        return [
+            Point(row["observed_at"], {f: row[f] for f in query.fields}, samples=None)
+            for row in cursor
+        ]
+
+
+def _read_means(
+    conn: Connection, dataset: Dataset, station_id: str, query: Query
+) -> list[Point]:
+    """Return one point per bucket in Madrid time, including the empty ones."""
+    unit, step = BUCKETS[query.aggregation]
+    with conn.cursor(row_factory=dict_row) as cursor:
+        # The time zone is explicit in every function that cuts or adds time, so
+        # days have 23 or 25 hours when the clocks change.
+        cursor.execute(
+            """
+            WITH means AS (
+                SELECT
+                    date_trunc(%(unit)s, observed_at, %(zone)s) AS bucket,
+                    avg(temperature) AS temperature,
+                    avg(pressure) AS pressure,
+                    avg(wind_speed) AS wind_speed,
+                    count(temperature) AS temperature_samples,
+                    count(pressure) AS pressure_samples,
+                    count(wind_speed) AS wind_speed_samples
+                FROM observations
+                WHERE provider = %(provider)s AND dataset = %(dataset)s
+                  AND station_id = %(station_id)s
+                  AND observed_at >= %(start)s AND observed_at < %(end)s
+                GROUP BY bucket
+            )
+            SELECT
+                bucket,
+                temperature,
+                pressure,
+                wind_speed,
+                coalesce(temperature_samples, 0) AS temperature_samples,
+                coalesce(pressure_samples, 0) AS pressure_samples,
+                coalesce(wind_speed_samples, 0) AS wind_speed_samples
+            FROM generate_series(
+                date_trunc(%(unit)s, %(start)s, %(zone)s),
+                %(end)s,
+                %(step)s::interval,
+                %(zone)s
+            ) AS bucket
+            LEFT JOIN means USING (bucket)
+            WHERE bucket < %(end)s
+            ORDER BY bucket
+            """,
+            {
+                "unit": unit,
+                "step": step,
+                "zone": LOCAL_TIME_ZONE.key,
+                "provider": dataset.provider,
+                "dataset": dataset.name,
+                "station_id": station_id,
+                "start": query.start,
+                "end": query.end,
+            },
+        )
+        return [
+            Point(
+                row["bucket"],
+                {f: row[f] for f in query.fields},
+                samples={f: row[f"{f}_samples"] for f in query.fields},
+            )
+            for row in cursor
+        ]
