@@ -68,8 +68,7 @@ def run_pass(
             logger.critical("invalid credentials", extra={"data": _fields(window)})
             failed += 1
             break
-        # ValueError: the source sent measurements that do not fit the window.
-        except (SourceError, ValueError) as error:
+        except (SourceError, store.InvalidObservations) as error:
             logger.error(
                 "window failed",
                 extra={"data": _fields(window) | {"error": str(error)}},

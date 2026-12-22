@@ -5,7 +5,7 @@ import pytest
 from psycopg import Connection
 
 from weather.models import Coverage, Observation, Window
-from weather.store import Change, save_window
+from weather.store import Change, InvalidObservations, save_window
 
 START = datetime(2026, 1, 1, tzinfo=UTC)
 END = datetime(2026, 2, 1, tzinfo=UTC)
@@ -109,5 +109,5 @@ def test_invalid_measurements_are_rejected(
 ) -> None:
     observations = [observation(moment, -1.0) for moment in observed_at]
 
-    with pytest.raises(ValueError, match=error):
+    with pytest.raises(InvalidObservations, match=error):
         save_window(conn, Coverage(JANUARY, FIRST_QUERY, complete=False), observations)

@@ -15,6 +15,10 @@ from weather.models import Coverage, Observation, Window
 SYNC_LOCK_ID = 1
 
 
+class InvalidObservations(Exception):
+    """The measurements do not fit the window they were downloaded for."""
+
+
 @dataclass(frozen=True)
 class Change:
     """A stored measurement that the source has corrected."""
@@ -79,9 +83,9 @@ def save_window(
     """Save everything the source sent for a window, and its coverage row.
 
     Either everything is saved or nothing is. Measurements that the source no
-    longer sends are kept. `observations` may be empty, but it cannot contain
-    repeated datetimes or datetimes outside the window. `conn` must come from
-    `connect`, and only one process can be saving at a time.
+    longer sends are kept. `observations` may be empty. Raises
+    InvalidObservations if a datetime is repeated or outside the window. `conn`
+    must come from `connect`, and only one process can be saving at a time.
     """
     window = coverage.window
     _validate_observations(window, observations)
@@ -106,9 +110,9 @@ def _validate_observations(window: Window, observations: Sequence[Observation]) 
     for observation in observations:
         observed_at = observation.observed_at
         if not window.start <= observed_at < window.end:
-            raise ValueError(f"{observed_at} is outside {window}")
+            raise InvalidObservations(f"{observed_at} is outside {window}")
         if observed_at in seen:
-            raise ValueError(f"{observed_at} is repeated in {window}")
+            raise InvalidObservations(f"{observed_at} is repeated in {window}")
         seen.add(observed_at)
 
 
