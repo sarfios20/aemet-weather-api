@@ -73,19 +73,20 @@ Client requests never write here.
 | `89064` | 2026-03-01 | 2026-04-01 | 2026-12-22 06:01 | no |
 
 - There is one row per station and month. Months are in UTC and do not overlap.
-  Downloading a month again updates its row.
+  Downloading a month again updates its row. The row and that month's
+  measurements are saved in the same transaction.
 - The measurements are not here. They are in `observations`, one row every 10
   minutes, so clients can request any range, not only whole months.
 - `Complete` means that the month has ended and every row arrived. January is
-  31 × 24 × 6 = 4,464 rows.
+  31 × 24 × 6 = 4,464 rows. Months are in UTC, so DST does not affect this count.
 
 The table also stores the provider and the dataset, as `observations` does.
 Another source can use a different period instead of a month. The general name
 for that period is a window.
 
 It has two uses. The synchronizer reads it to decide which months to download.
-The API reads it to distinguish "AEMET has no data" from "we have not loaded it
-yet".
+The API reads it to warn the client when part of the requested range has not been
+loaded yet. Without it, that gap would look like AEMET having no data.
 
 ### Saving a window
 
@@ -197,9 +198,8 @@ still undecided.
 1. Validates the parameters. If anything is wrong, it responds `422`.
 2. Converts the dates to UTC. Without an offset they are Madrid time.
 3. Reads from Postgres and aggregates.
-4. Responds with dates in Madrid time, with offset. It states which part of the
-   range is still to be loaded, how far the data goes and when AEMET was last
-   queried.
+4. Responds with dates in Madrid time, with offset. If part of the range has not
+   been loaded yet, it says which part.
 
 | Case | Response |
 |---|---|
