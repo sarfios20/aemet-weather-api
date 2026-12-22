@@ -8,14 +8,17 @@ from datetime import datetime
 from psycopg import Connection
 from psycopg.rows import class_row, dict_row
 from psycopg.types.json import Jsonb
+from psycopg_pool import ConnectionPool
 
-from weather.config import LOCAL_TIME_ZONE
+from weather import config
 from weather.datasets import Dataset
 from weather.models import Coverage, Download, Observation, Window
 from weather.query import Aggregation, Field, Query
 
 # Any number works, as long as nothing else in this database uses it.
 SYNC_LOCK_ID = 1
+
+CONNECTION_OPTIONS = {"autocommit": True, "options": "-c timezone=UTC"}
 
 # For each aggregation, the unit that `date_trunc` cuts by and the time from one
 # bucket to the next.
@@ -80,7 +83,26 @@ def connect(database_url: str) -> Connection:
     It is in autocommit mode: each statement is saved on its own, except inside
     `conn.transaction()`.
     """
-    return Connection.connect(database_url, autocommit=True, options="-c timezone=UTC")
+    return Connection.connect(database_url, **CONNECTION_OPTIONS)
+
+
+def connection_pool(database_url: str) -> ConnectionPool:
+    """Return connections like those of `connect`, shared between requests.
+
+    Open it with `with`. It opens even if Postgres is down, and recovers when it
+    comes back. Asking for a connection that is not available raises
+    psycopg.OperationalError.
+    """
+    return ConnectionPool(
+        database_url,
+        kwargs=CONNECTION_OPTIONS,
+        min_size=1,
+        max_size=config.MAX_DATABASE_CONNECTIONS,
+        timeout=config.DATABASE_TIMEOUT_SECONDS,
+        # Connections that Postgres has closed are replaced before using them.
+        check=ConnectionPool.check_connection,
+        open=False,
+    )
 
 
 @contextmanager
@@ -371,7 +393,7 @@ def _read_means(
             {
                 "unit": unit,
                 "step": step,
-                "zone": LOCAL_TIME_ZONE.key,
+                "zone": config.LOCAL_TIME_ZONE.key,
                 "provider": dataset.provider,
                 "dataset": dataset.name,
                 "station_id": station_id,

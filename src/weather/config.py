@@ -34,3 +34,16 @@ MAX_UNAVAILABLE_IN_A_ROW = 3
 MAX_DAYS_WITHOUT_AGGREGATION = 31
 MAX_DAYS_HOURLY = 366
 MAX_DAYS_DAILY_OR_MONTHLY = 3660
+
+# The API.
+API_PORT = 8000
+MEAN_DECIMALS = 2  # the source gives one
+
+# Each replica of the API opens up to this many connections to Postgres. A
+# request that gets none in time is answered with an error.
+MAX_DATABASE_CONNECTIONS = 10
+DATABASE_TIMEOUT_SECONDS = 5
+
+# What we tell clients to wait when we cannot answer. The first load of the
+# history takes about five minutes.
+RETRY_AFTER_SECONDS = 60

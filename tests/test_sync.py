@@ -42,7 +42,7 @@ class FakeSource:
     Windows without a list are downloaded at the first attempt.
     """
 
-    dataset = Dataset("test", "monthly", ("1",))
+    dataset = Dataset("test", "monthly", {"1": "Test station"})
 
     def __init__(self, answers: dict[Window, list[Download | Exception]]) -> None:
         self.answers = answers

@@ -273,6 +273,7 @@ GET /observations
   Gabriel de Castilla comes from 457 values out of 4,464. It is not present with
   `aggregation=none`.
 - `not_loaded` lists the parts of the range that we have not downloaded yet.
+- Means are rounded to two decimals. AEMET sends one.
 - A bucket without values is returned with nulls. With `aggregation=none` no rows
   are made up.
 - If the range cuts a bucket, its mean only uses the requested part. The label is
@@ -296,6 +297,7 @@ GET /observations
 | Part of the range is not loaded yet | `200` with what there is, and what is missing |
 | None of the range is loaded yet | `503` with `Retry-After` |
 | AEMET has no data in that range | `200` |
+| Postgres does not respond | `503` with `Retry-After` |
 
 ### Code
 
@@ -309,7 +311,7 @@ client ← api.py ←──────────── store.py ←
 | `api.py` | Talk to the client: parameters, errors and JSON |
 | `query.py` | Decide whether the request is valid and convert the dates to UTC |
 | `store.py` | Talk to Postgres: read, aggregate and check coverage |
-| `datasets.py` | The list of stations we have |
+| `datasets.py` | The stations we have, with their names |
 | `config.py` | Settings, such as the database connection or the maximum range |
 
 `query.py` returns an immutable query that is already valid, and nothing
@@ -361,7 +363,9 @@ What gets logged:
 
 - JSON logs to standard output. The AEMET key never appears.
   - **Request:** `request_id`, parameters, status code, duration, rows returned
-    and whether anything was still to be loaded.
+    and whether anything was still to be loaded. The client receives the same
+    `request_id` in the `X-Request-ID` header. Health checks are only logged when
+    they fail.
   - **Synchronizer pass:** start, end, whether it succeeded, windows pending,
     downloaded and failed.
   - **Download:** source, station, window, duration, attempt, rows and whether it

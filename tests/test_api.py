@@ -1,0 +1,216 @@
+import json
+from collections.abc import Iterator
+
+import pytest
+from fastapi.testclient import TestClient
+from psycopg import Connection
+from samples import NOW, save
+
+from weather import config, store
+from weather.api import create_app
+from weather.logs import JsonFormatter
+from weather.store import SyncSession
+
+DAY = {"start": "2026-01-01T00:00:00", "end": "2026-01-02T00:00:00"}
+
+
+@pytest.fixture
+def client(session: SyncSession, database_url: str) -> Iterator[TestClient]:
+    with TestClient(create_app(database_url, clock=lambda: NOW)) as client:
+        yield client
+
+
+def test_the_example_of_the_challenge(client: TestClient, session: SyncSession) -> None:
+    # The mean of 0, 1, 1, 1, 1, 1 is 0.8333.
+    save(
+        session,
+        "2026-10-25T02:00:00",
+        "2026-10-25T03:00:00",
+        lambda i: min(i, 1),
+    )
+
+    response = client.get(
+        "/observations",
+        params={
+            "station": "89064",
+            "start": "2026-10-25T02:00:00+02:00",
+            "end": "2026-10-25T03:00:00+01:00",
+            "aggregation": "hourly",
+            "fields": ["temperature", "wind_speed"],
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "aggregation": "hourly",
+        "results": [
+            {
+                "station_id": "89064",
+                "station": "JCI Estacion meteorologica",
+                "data": [
+                    {
+                        "datetime": "2026-10-25T02:00:00+02:00",
+                        "temperature": 0.83,
+                        "wind_speed": None,
+                        "samples": {"temperature": 6, "wind_speed": 0},
+                    },
+                    {
+                        "datetime": "2026-10-25T02:00:00+01:00",
+                        "temperature": 1.0,
+                        "wind_speed": None,
+                        "samples": {"temperature": 6, "wind_speed": 0},
+                    },
+                ],
+                "not_loaded": [],
+            }
+        ],
+    }
+
+
+def test_by_default_every_field_without_aggregation(
+    client: TestClient, session: SyncSession
+) -> None:
+    save(session, DAY["start"], DAY["end"])
+
+    response = client.get("/observations", params={"station": "89064"} | DAY)
+
+    [result] = response.json()["results"]
+    assert len(result["data"]) == 144
+    assert result["data"][0] == {
+        "datetime": "2026-01-01T00:00:00+01:00",
+        "temperature": 1.0,
+        "pressure": 990.0,
+        "wind_speed": None,
+    }
+
+
+def test_a_plus_that_is_not_encoded_is_accepted(
+    client: TestClient, session: SyncSession
+) -> None:
+    save(session, DAY["start"], DAY["end"])
+
+    response = client.get(
+        "/observations?station=89064"
+        "&start=2026-01-01T00:00:00+01:00&end=2026-01-01T00:10:00+01:00"
+    )
+
+    assert len(response.json()["results"][0]["data"]) == 1
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        pytest.param({"station": "1234"}, "unknown station '1234'", id="station"),
+        pytest.param({"start": "yesterday"}, "start must look like", id="date"),
+        pytest.param({"aggregation": "weekly"}, "'none', 'hourly'", id="aggregation"),
+        pytest.param({"fields": "humidity"}, "'temperature'", id="field"),
+        pytest.param({"station": []}, "Field required", id="no station"),
+    ],
+)
+def test_bad_parameters_are_explained(
+    client: TestClient, changes: dict[str, str], message: str
+) -> None:
+    response = client.get("/observations", params={"station": "89064"} | DAY | changes)
+
+    assert response.status_code == 422
+    assert message in response.json()["detail"][0]["msg"]
+
+
+def test_a_station_that_is_not_loaded_is_reported(
+    client: TestClient, session: SyncSession
+) -> None:
+    save(session, DAY["start"], DAY["end"])
+
+    response = client.get(
+        "/observations",
+        params={"station": ["89064", "89070"], "aggregation": "daily"} | DAY,
+    )
+
+    assert response.status_code == 200
+    loaded, not_loaded = response.json()["results"]
+    assert loaded["not_loaded"] == []
+    assert not_loaded["station"] == "GdC Estacion meteorologica"
+    assert not_loaded["not_loaded"] == [
+        {"start": "2026-01-01T00:00:00+01:00", "end": "2026-01-02T00:00:00+01:00"}
+    ]
+
+
+def test_nothing_loaded_asks_to_try_later(client: TestClient) -> None:
+    response = client.get("/observations", params={"station": "89064"} | DAY)
+
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "60"
+
+
+def test_the_future_is_empty_but_not_an_error(client: TestClient) -> None:
+    future = {"start": "2028-01-01T00:00:00", "end": "2028-01-02T00:00:00"}
+
+    response = client.get("/observations", params={"station": "89064"} | future)
+
+    assert response.status_code == 200
+    assert response.json()["results"][0]["data"] == []
+
+
+def test_without_postgres_it_is_alive_but_not_ready(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(config, "DATABASE_TIMEOUT_SECONDS", 0.1)
+    nowhere = "postgresql://weather:secret@127.0.0.1:1/weather"
+    with TestClient(create_app(nowhere)) as client:
+        assert client.get("/health/live").status_code == 200
+        assert client.get("/health/ready").status_code == 503
+        response = client.get("/observations", params={"station": "89064"} | DAY)
+
+    assert response.status_code == 503
+    assert "secret" not in response.text
+
+
+def test_it_recovers_when_postgres_closes_its_connections(
+    client: TestClient, conn: Connection
+) -> None:
+    assert client.get("/health/ready").status_code == 200
+    conn.execute(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+        "WHERE datname = current_database() AND pid <> pg_backend_pid()"
+    )
+
+    assert client.get("/health/ready").status_code == 200
+
+
+def test_requests_are_logged(
+    client: TestClient, session: SyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO", logger="weather.api")
+    save(session, DAY["start"], DAY["end"])
+
+    response = client.get("/observations", params={"station": "89064"} | DAY)
+    client.get("/health/live")
+
+    [record] = [r for r in caplog.records if r.name == "weather.api"]
+    line = json.loads(JsonFormatter().format(record))
+    assert line["request_id"] == response.headers["X-Request-ID"]
+    assert line["parameters"] == {
+        "station": ["89064"],
+        "start": [DAY["start"]],
+        "end": [DAY["end"]],
+    }
+    assert (line["status"], line["rows"], line["not_loaded"]) == (200, 144, False)
+
+
+def test_an_unexpected_error_is_logged_and_hidden(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def fail(*_: object) -> None:
+        raise RuntimeError("internal detail")
+
+    monkeypatch.setattr(store, "read", fail)
+
+    response = client.get("/observations", params={"station": "89064"} | DAY)
+
+    assert response.status_code == 500
+    assert response.json() == {"detail": "Internal error"}
+    [record] = [r for r in caplog.records if r.getMessage() == "request crashed"]
+    assert record.data["request_id"] == response.headers["X-Request-ID"]
+    assert "internal detail" in JsonFormatter().format(record)
