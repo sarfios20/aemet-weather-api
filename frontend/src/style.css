@@ -345,7 +345,9 @@ th {
     width: 28px;
   }
   strong {
-    font-size: 19px;
+    font-size: 16px;
+    letter-spacing: -0.5px;
+    text-wrap: balance;
   }
   #docs {
     margin-right: 6px;
@@ -426,6 +428,13 @@ th {
   }
 }
 @media (max-width: 390px) {
+  nav a,
+  nav button {
+    white-space: nowrap;
+  }
+  nav svg {
+    display: none;
+  }
   #metrics svg,
   #dates svg:last-child {
     display: none;
