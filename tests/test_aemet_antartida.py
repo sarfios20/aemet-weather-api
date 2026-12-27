@@ -29,6 +29,7 @@ def madrid_month(month: int) -> Window:
 
 
 JANUARY = madrid_month(1)
+STALE = [Coverage(JANUARY, JANUARY.end, True)]
 # Recorded from AEMET on 2026-12-22: two normal rows and one without
 # temperature or pressure.
 ROWS = json.loads(
@@ -53,8 +54,20 @@ def sending(rows: object) -> AemetAntartida:
     )
 
 
-def test_first_load_asks_for_every_month_most_recent_first() -> None:
-    windows = sending([]).pending([], NOW)
+def test_first_load_prioritizes_the_explorer_month_only_once() -> None:
+    api = sending([])
+    windows = api.pending([], NOW)
+    assert [(w.station_id, w.start) for w in windows[:2]] == [
+        ("89064", JANUARY.start),
+        ("89070", JANUARY.start),
+    ]
+    assert len(set(windows)) == len(windows) == 72
+    refresh = api.pending(STALE, NOW)
+    assert windows[2:] == [w for w in refresh if w.start != JANUARY.start]
+
+
+def test_refresh_asks_for_every_due_month_most_recent_first() -> None:
+    windows = sending([]).pending(STALE, NOW)
 
     assert len(windows) == 72  # 36 months, 2 stations
     # Midnight in Madrid is 23:00 UTC of the day before.
@@ -71,7 +84,7 @@ def test_first_load_asks_for_every_month_most_recent_first() -> None:
 
 
 def test_months_have_no_gaps_or_overlaps_across_dst() -> None:
-    windows = [w for w in sending([]).pending([], NOW) if w.station_id == "89064"]
+    windows = [w for w in sending([]).pending(STALE, NOW) if w.station_id == "89064"]
 
     for later, earlier in pairwise(windows):
         assert earlier.end == later.start
@@ -81,8 +94,8 @@ def test_a_new_month_starts_at_midnight_in_madrid() -> None:
     before = datetime(2026, 12, 31, 22, 59, tzinfo=UTC)
     after = datetime(2026, 12, 31, 23, 0, tzinfo=UTC)
 
-    assert sending([]).pending([], before)[0].end == after
-    assert sending([]).pending([], after)[0].start == after
+    assert sending([]).pending(STALE, before)[0].end == after
+    assert sending([]).pending(STALE, after)[0].start == after
 
 
 @pytest.mark.parametrize(
@@ -99,7 +112,7 @@ def test_a_new_month_starts_at_midnight_in_madrid() -> None:
 )
 def test_refresh_uses_utc_cycles(months_back: int, complete: bool, hours: int) -> None:
     api = sending([])
-    window = api.pending([], NOW)[months_back * 2]
+    window = api.pending(STALE, NOW)[months_back * 2]
     # Saving a little later last time must not skip this run.
     saved = NOW - timedelta(hours=hours) + timedelta(seconds=30)
     coverage = [Coverage(window, saved, complete)]
@@ -117,7 +130,7 @@ def test_age_is_measured_from_the_end_of_the_month() -> None:
 
 def test_december_switches_to_previous_month_at_madrid_midnight() -> None:
     api = sending([])
-    december = api.pending([], NOW)[0]
+    december = api.pending(STALE, NOW)[0]
     coverage = [Coverage(december, december.end - timedelta(hours=3), False)]
     assert december in api.pending(coverage, december.end - timedelta(seconds=1))
     assert december not in api.pending(coverage, december.end)

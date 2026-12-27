@@ -10,6 +10,9 @@ LOCAL_TIME_ZONE = ZoneInfo("Europe/Madrid")
 # Antarctic data is loaded from this month onwards.
 AEMET_ANTARTIDA_FIRST_MONTH = datetime(2024, 1, 1, tzinfo=LOCAL_TIME_ZONE)
 
+# On an empty database, load the month shown in the explorer and API examples first.
+AEMET_ANTARTIDA_PREVIEW_MONTH = datetime(2026, 1, 1, tzinfo=LOCAL_TIME_ZONE)
+
 # Run the job every two hours UTC. Keep refresh intervals in whole job cycles.
 SYNC_CYCLE = timedelta(hours=2)
 PREVIOUS_MONTH_REFRESH = timedelta(hours=12)

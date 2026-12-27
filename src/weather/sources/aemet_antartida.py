@@ -35,7 +35,7 @@ class AemetAntartida:
         self._client = client
 
     def pending(self, coverage: Sequence[Coverage], now: datetime) -> list[Window]:
-        """Return the months to download, most recent first. `now` must be in UTC."""
+        """Prioritize the preview on first load, then the latest months. `now` must be in UTC."""
         covered = {c.window: c for c in coverage}
         pending = []
         for window in _windows_until(now):
@@ -49,6 +49,10 @@ class AemetAntartida:
             interval = _refresh_interval(last, now)
             if elapsed >= interval:
                 pending.append(window)
+        if not coverage:
+            pending.sort(
+                key=lambda window: window.start != config.AEMET_ANTARTIDA_PREVIEW_MONTH
+            )
         return pending
 
     def fetch(self, window: Window) -> Download:

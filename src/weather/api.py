@@ -131,14 +131,14 @@ def create_app(
             str,
             Query(
                 description="Inclusive. Madrid time unless an offset is given.",
-                openapi_examples={"Start of January": {"value": "2025-01-01T00:00:00"}},
+                openapi_examples={"Start of January": {"value": "2026-01-01T00:00:00"}},
             ),
         ],
         end: Annotated[
             str,
             Query(
                 description="Exclusive. Future periods are omitted.",
-                openapi_examples={"Next midnight": {"value": "2025-01-02T00:00:00"}},
+                openapi_examples={"Next midnight": {"value": "2026-01-02T00:00:00"}},
             ),
         ],
         fields: Annotated[
@@ -164,8 +164,8 @@ def create_app(
 
         **Try a query**
 
-        - [Ten-minute readings](/observations?station=89064&start=2025-01-01T00:00:00&end=2025-01-01T01:00:00)
-        - [Compare daily wind speeds](/observations?station=89064&station=89070&start=2025-01-01T00:00:00&end=2025-01-08T00:00:00&fields=wind_speed&aggregation=daily)
+        - [Ten-minute readings](/observations?station=89064&start=2026-01-01T00:00:00&end=2026-01-01T01:00:00)
+        - [Compare daily wind speeds](/observations?station=89064&station=89070&start=2026-01-01T00:00:00&end=2026-01-08T00:00:00&fields=wind_speed&aggregation=daily)
         - [Both 02:00 hours in October](/observations?station=89064&start=2025-10-26T01:00:00&end=2025-10-26T04:00:00&aggregation=hourly)
         - [Missing wind readings in July](/observations?station=89070&start=2024-07-01T00:00:00&end=2024-08-01T00:00:00&fields=wind_speed&aggregation=monthly)
         - [Two years of monthly means](/observations?station=89064&start=2024-01-01T00:00:00&end=2026-01-01T00:00:00&aggregation=monthly)
