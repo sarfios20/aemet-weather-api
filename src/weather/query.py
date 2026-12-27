@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from enum import StrEnum
 
 from weather import config
@@ -20,14 +20,6 @@ class Field(StrEnum):
     TEMPERATURE = "temperature"
     PRESSURE = "pressure"
     WIND_SPEED = "wind_speed"
-
-
-MAX_DAYS = {
-    Aggregation.NONE: config.MAX_DAYS_WITHOUT_AGGREGATION,
-    Aggregation.HOURLY: config.MAX_DAYS_HOURLY,
-    Aggregation.DAILY: config.MAX_DAYS_DAILY_OR_MONTHLY,
-    Aggregation.MONTHLY: config.MAX_DAYS_DAILY_OR_MONTHLY,
-}
 
 
 class InvalidQuery(Exception):
@@ -65,7 +57,7 @@ def parse_query(
 
     local_start = _parse_local("start", start)
     local_end = _parse_local("end", end)
-    _validate_range(local_start, local_end, aggregation)
+    _validate_range(local_start, local_end)
     return Query(
         station_ids=tuple(dict.fromkeys(station_ids)),  # without repeated ones
         start=local_start.astimezone(UTC),
@@ -102,17 +94,10 @@ def _parse_local(name: str, text: str) -> datetime:
         raise InvalidQuery(f"{name} is out of range: {text}") from None
 
 
-def _validate_range(start: datetime, end: datetime, aggregation: Aggregation) -> None:
+def _validate_range(start: datetime, end: datetime) -> None:
     """Check a range whose two ends are in Madrid time."""
     if start.astimezone(UTC) >= end.astimezone(UTC):
         raise InvalidQuery("start must be before end")
     first = config.AEMET_ANTARTIDA_FIRST_MONTH
     if start < first:
         raise InvalidQuery(f"there is no data before {first.isoformat()}")
-    # Two datetimes in the same zone are subtracted by the clock on the wall, so
-    # the whole of October is 31 days even though it has an extra hour.
-    if end - start > timedelta(days=MAX_DAYS[aggregation]):
-        raise InvalidQuery(
-            f"with aggregation={aggregation} the range can have "
-            f"{MAX_DAYS[aggregation]} days at most"
-        )

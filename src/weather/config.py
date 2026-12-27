@@ -33,12 +33,6 @@ RATE_LIMIT_PAUSE_SECONDS = 60
 # the rest is left for the next pass.
 MAX_UNAVAILABLE_IN_A_ROW = 3
 
-# The longest range a client can ask for, in days. It limits the size of the
-# response: about 4,500 rows per station without aggregation, 8,800 with hourly.
-MAX_DAYS_WITHOUT_AGGREGATION = 31
-MAX_DAYS_HOURLY = 366
-MAX_DAYS_DAILY_OR_MONTHLY = 3660
-
 # The API.
 API_PORT = 8000
 MEAN_DECIMALS = 2  # the source gives one

@@ -114,23 +114,11 @@ def test_a_range_can_be_inside_the_repeated_hour() -> None:
     assert result.end - result.start == timedelta(minutes=40)
 
 
-@pytest.mark.parametrize(
-    ("aggregation", "last_end", "too_late"),
-    [
-        # October has an hour more than 31 days of 24 hours.
-        (Aggregation.NONE, "2026-11-01T00:00:00", "2026-11-01T00:00:01"),
-        (Aggregation.HOURLY, "2027-10-02T00:00:00", "2027-10-02T00:00:01"),
-        (Aggregation.DAILY, "2036-10-08T00:00:00", "2036-10-08T00:00:01"),
-        (Aggregation.MONTHLY, "2036-10-08T00:00:00", "2036-10-08T00:00:01"),
-    ],
-)
-def test_the_longest_range(
-    aggregation: Aggregation, last_end: str, too_late: str
+@pytest.mark.parametrize("aggregation", list(Aggregation))
+def test_long_ranges_are_accepted_for_every_aggregation(
+    aggregation: Aggregation,
 ) -> None:
-    query("2026-10-01T00:00:00", last_end, aggregation=aggregation)
-
-    with pytest.raises(InvalidQuery, match="days at most"):
-        query("2026-10-01T00:00:00", too_late, aggregation=aggregation)
+    query("2024-01-01T00:00:00", "2035-01-01T00:00:00", aggregation=aggregation)
 
 
 def test_data_starts_with_2024_in_madrid() -> None:

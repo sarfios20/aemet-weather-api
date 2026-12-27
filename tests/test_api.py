@@ -1,10 +1,11 @@
 import json
 from collections.abc import Iterator
+from datetime import UTC
 
 import pytest
 from fastapi.testclient import TestClient
 from psycopg import Connection
-from samples import NOW, save
+from samples import NOW, madrid, save
 
 from weather import config, store
 from weather.api import create_app
@@ -163,6 +164,29 @@ def test_nothing_loaded_asks_to_try_later(
 
     assert response.status_code == 503
     assert response.headers["Retry-After"] == "60"
+
+
+def test_requesting_the_current_year_does_not_mark_the_future_as_pending(
+    session: SyncSession, database_url: str
+) -> None:
+    save(session, DAY["start"], DAY["end"])
+    now = madrid(DAY["end"]).astimezone(UTC)
+    with TestClient(create_app(database_url, clock=lambda: now)) as client:
+        response = client.get(
+            "/observations",
+            params={
+                "station": "89064",
+                "start": DAY["start"],
+                "end": "2027-01-01T00:00:00",
+            },
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["partial"] is False
+    [station] = body["results"]
+    assert station["not_loaded"] == []
+    assert len(station["data"]) == 144
 
 
 def test_the_future_is_empty_but_not_an_error(client: TestClient) -> None:
