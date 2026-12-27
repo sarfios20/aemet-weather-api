@@ -36,7 +36,7 @@ def test_every_listed_station_can_be_queried_without_measurements(
 
 
 def test_the_example_of_the_challenge(client: TestClient, session: SyncSession) -> None:
-    # The mean of 0, 1, 1, 1, 1, 1 is 0.8333.
+    # The mean of 0, 1, 1, 1, 1, 1 is 5/6.
     save(
         session,
         "2026-10-25T02:00:00",
@@ -74,7 +74,7 @@ def test_the_example_of_the_challenge(client: TestClient, session: SyncSession) 
                 "data": [
                     {
                         "datetime": "2026-10-25T02:00:00+02:00",
-                        "temperature": 0.83,
+                        "temperature": 5 / 6,
                         "wind_speed": None,
                         "samples": {"temperature": 6, "wind_speed": 0},
                         "expected_samples": 6,

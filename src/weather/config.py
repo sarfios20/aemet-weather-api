@@ -35,7 +35,6 @@ MAX_UNAVAILABLE_IN_A_ROW = 3
 
 # The API.
 API_PORT = 8000
-MEAN_DECIMALS = 2  # the source gives one
 
 # Each replica of the API opens up to this many connections to Postgres. A
 # request that gets none in time is answered with an error.

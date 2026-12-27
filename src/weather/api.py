@@ -157,7 +157,7 @@ def create_app(
         or supply an offset. During the repeated hour in October, specify the offset.
         Encode a literal `+` in a URL as `%2B`.
 
-        Means ignore missing values. An empty interval has null means.
+        Means ignore missing values and retain database precision. An empty interval has null means.
         Each station's `summary` gives coverage over the elapsed range.
         Aggregated rows also show coverage per interval. A coverage of 0% means
         no valid readings. Null means no readings were expected.
@@ -231,14 +231,10 @@ def _row(point: store.Point) -> Row:
     datetime_ = _to_local(point.starts_at)
     if point.samples is None:
         return Row(datetime=datetime_, **point.values)
-    means = {
-        field: None if value is None else round(value, config.MEAN_DECIMALS)
-        for field, value in point.values.items()
-    }
     assert point.expected_samples is not None
     return Row(
         datetime=datetime_,
-        **means,
+        **point.values,
         samples=Samples(**point.samples),
         expected_samples=point.expected_samples,
         coverage=_coverage(point.samples, point.expected_samples),
