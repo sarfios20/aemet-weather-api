@@ -68,7 +68,10 @@ class StationResult(BaseModel):
 
 
 class Observations(BaseModel):
+    """partial is true if any station has a period in not_loaded."""
+
     aggregation: Aggregation
+    partial: bool
     results: list[StationResult]
 
 
@@ -128,15 +131,18 @@ def create_app(
         with pool.connection() as conn:
             stations = store.read(conn, AEMET_ANTARTIDA, query, now)
 
+        partial = any(s.not_loaded for s in stations)
         request.state.log = {
             "rows": sum(len(s.points) for s in stations),
-            "not_loaded": any(s.not_loaded for s in stations),
+            "not_loaded": partial,
         }
         whole_range = [store.Period(query.start, min(query.end, now))]
         if all(s.not_loaded == whole_range for s in stations):
             return _unavailable("This range is not loaded yet. Try again later.")
         return Observations(
-            aggregation=aggregation, results=[_station_result(s) for s in stations]
+            aggregation=aggregation,
+            partial=partial,
+            results=[_station_result(s) for s in stations],
         )
 
     # Not in a thread, as the others: it must answer even if they are all waiting

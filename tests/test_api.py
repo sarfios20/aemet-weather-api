@@ -43,6 +43,7 @@ def test_the_example_of_the_challenge(client: TestClient, session: SyncSession) 
     assert response.status_code == 200
     assert response.json() == {
         "aggregation": "hourly",
+        "partial": False,
         "results": [
             {
                 "station_id": "89064",
@@ -131,6 +132,7 @@ def test_a_station_that_is_not_loaded_is_reported(
     )
 
     assert response.status_code == 200
+    assert response.json()["partial"] is True
     loaded, not_loaded = response.json()["results"]
     assert loaded["not_loaded"] == []
     assert loaded["data"][0]["coverage"]["temperature"] == 100
