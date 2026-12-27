@@ -74,6 +74,7 @@ class Period:
 @dataclass(frozen=True)
 class StationData:
     station_id: str
+    latest_observed_at: datetime | None
     points: Sequence[Point]
     not_loaded: Sequence[Period]  # parts of the range never downloaded
 
@@ -292,9 +293,10 @@ def _read_station(
     not_loaded = _read_not_loaded(conn, dataset, station_id, query, now)
     if query.aggregation == Aggregation.NONE:
         points = _read_measurements(conn, dataset, station_id, query)
+        latest = points[-1].starts_at if points else None
     else:
-        points = _read_means(conn, dataset, station_id, query, now)
-    return StationData(station_id, points, not_loaded)
+        points, latest = _read_means(conn, dataset, station_id, query, now)
+    return StationData(station_id, latest, points, not_loaded)
 
 
 def _read_not_loaded(
@@ -350,8 +352,8 @@ def _read_measurements(
 
 def _read_means(
     conn: Connection, dataset: Dataset, station_id: str, query: Query, now: datetime
-) -> list[Point]:
-    """Return one point per bucket in Madrid time, including the empty ones."""
+) -> tuple[list[Point], datetime | None]:
+    """Return Madrid buckets, including empty ones, and the last observation time."""
     unit, step = BUCKETS[query.aggregation]
     with conn.cursor(row_factory=dict_row) as cursor:
         # The time zone is explicit in every function that cuts or adds time, so
@@ -361,6 +363,7 @@ def _read_means(
             WITH means AS (
                 SELECT
                     date_trunc(%(unit)s, observed_at, %(zone)s) AS bucket,
+                    max(observed_at) AS latest_observed_at,
                     avg(temperature) AS temperature,
                     avg(pressure) AS pressure,
                     avg(wind_speed) AS wind_speed,
@@ -375,6 +378,7 @@ def _read_means(
             )
             SELECT
                 bucket,
+                latest_observed_at,
                 -- Count grid instants in [start, end) using the next Madrid
                 -- boundary. Rounding both ends up also handles partial buckets.
                 greatest(0,
@@ -412,12 +416,17 @@ def _read_means(
                 "seconds": int(dataset.sample_interval.total_seconds()),
             },
         )
-        return [
-            Point(
-                row["bucket"],
-                {f: row[f] for f in query.fields},
-                expected_samples=row["expected_samples"],
-                samples={f: row[f"{f}_samples"] for f in query.fields},
+        points = []
+        latest = None
+        for row in cursor:
+            if row["latest_observed_at"] is not None:
+                latest = row["latest_observed_at"]
+            points.append(
+                Point(
+                    row["bucket"],
+                    {f: row[f] for f in query.fields},
+                    expected_samples=row["expected_samples"],
+                    samples={f: row[f"{f}_samples"] for f in query.fields},
+                )
             )
-            for row in cursor
-        ]
+        return points, latest

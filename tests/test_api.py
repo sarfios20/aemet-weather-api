@@ -48,6 +48,7 @@ def test_the_example_of_the_challenge(client: TestClient, session: SyncSession) 
             {
                 "station_id": "89064",
                 "station": "JCI Estacion meteorologica",
+                "latest_observed_at": "2026-10-25T02:50:00+01:00",
                 "data": [
                     {
                         "datetime": "2026-10-25T02:00:00+02:00",
@@ -81,6 +82,7 @@ def test_by_default_every_field_without_aggregation(
 
     [result] = response.json()["results"]
     assert len(result["data"]) == 144
+    assert result["latest_observed_at"] == "2026-01-01T23:50:00+01:00"
     assert result["data"][0] == {
         "datetime": "2026-01-01T00:00:00+01:00",
         "temperature": 1.0,
@@ -135,6 +137,8 @@ def test_a_station_that_is_not_loaded_is_reported(
     assert response.json()["partial"] is True
     loaded, not_loaded = response.json()["results"]
     assert loaded["not_loaded"] == []
+    assert loaded["latest_observed_at"] == "2026-01-01T23:50:00+01:00"
+    assert not_loaded["latest_observed_at"] is None
     assert loaded["data"][0]["coverage"]["temperature"] == 100
     assert not_loaded["data"][0]["coverage"]["temperature"] == 0
     assert not_loaded["station"] == "GdC Estacion meteorologica"
@@ -270,3 +274,21 @@ def test_future_has_no_expected_samples(client: TestClient) -> None:
     [row] = response.json()["results"][0]["data"]
     assert row["expected_samples"] == 0
     assert row["coverage"] == {"temperature": None}
+
+
+def test_empty_days_after_the_last_observation_preserve_its_time(
+    client: TestClient, session: SyncSession
+) -> None:
+    save(session, DAY["start"], DAY["end"])
+    response = client.get(
+        "/observations",
+        params={
+            "station": "89064",
+            "start": DAY["start"],
+            "end": "2026-01-03T00:00:00",
+            "aggregation": "daily",
+        },
+    )
+
+    [station] = response.json()["results"]
+    assert station["latest_observed_at"] == "2026-01-01T23:50:00+01:00"
