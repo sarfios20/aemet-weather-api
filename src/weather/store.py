@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from psycopg import Connection
@@ -277,30 +277,36 @@ def read(
 ) -> list[StationData]:
     """Return what a query asks for, station by station and in its order.
 
-    `now` must be in UTC. What comes after it is not reported as not loaded.
+    Only the elapsed part of the range contributes points or gaps. `now` is UTC.
     """
+    if query.start >= now:
+        return [
+            StationData(station_id, None, [], []) for station_id in query.station_ids
+        ]
+    if query.end > now:
+        query = replace(query, end=now)
     return [
-        _read_station(conn, dataset, station_id, query, now)
+        _read_station(conn, dataset, station_id, query)
         for station_id in query.station_ids
     ]
 
 
 def _read_station(
-    conn: Connection, dataset: Dataset, station_id: str, query: Query, now: datetime
+    conn: Connection, dataset: Dataset, station_id: str, query: Query
 ) -> StationData:
     # Coverage goes first. If a window is saved between the two reads, the answer
     # says that data it already has is not loaded, never the opposite.
-    not_loaded = _read_not_loaded(conn, dataset, station_id, query, now)
+    not_loaded = _read_not_loaded(conn, dataset, station_id, query)
     if query.aggregation == Aggregation.NONE:
         points = _read_measurements(conn, dataset, station_id, query)
         latest = points[-1].starts_at if points else None
     else:
-        points, latest = _read_means(conn, dataset, station_id, query, now)
+        points, latest = _read_means(conn, dataset, station_id, query)
     return StationData(station_id, latest, points, not_loaded)
 
 
 def _read_not_loaded(
-    conn: Connection, dataset: Dataset, station_id: str, query: Query, now: datetime
+    conn: Connection, dataset: Dataset, station_id: str, query: Query
 ) -> list[Period]:
     windows = conn.execute(
         """
@@ -312,7 +318,7 @@ def _read_not_loaded(
         """,
         (dataset.provider, dataset.name, station_id, query.start, query.end),
     )
-    return _gaps(windows, query.start, min(query.end, now))
+    return _gaps(windows, query.start, query.end)
 
 
 def _gaps(
@@ -351,7 +357,7 @@ def _read_measurements(
 
 
 def _read_means(
-    conn: Connection, dataset: Dataset, station_id: str, query: Query, now: datetime
+    conn: Connection, dataset: Dataset, station_id: str, query: Query
 ) -> tuple[list[Point], datetime | None]:
     """Return Madrid buckets, including empty ones, and the last observation time."""
     unit, step = BUCKETS[query.aggregation]
@@ -373,7 +379,7 @@ def _read_means(
                 FROM observations
                 WHERE provider = %(provider)s AND dataset = %(dataset)s
                   AND station_id = %(station_id)s
-                  AND observed_at >= %(start)s AND observed_at < %(until)s
+                  AND observed_at >= %(start)s AND observed_at < %(end)s
                 GROUP BY bucket
             )
             SELECT
@@ -382,9 +388,9 @@ def _read_means(
                 -- Count grid instants in [start, end) using the next Madrid
                 -- boundary. Rounding both ends up also handles partial buckets.
                 greatest(0,
-                    ceil(extract(epoch FROM least(
-                        lead(bucket, 1, %(end)s) OVER (ORDER BY bucket), %(until)s
-                    )) / %(seconds)s)
+                    ceil(extract(epoch FROM
+                        lead(bucket, 1, %(end)s) OVER (ORDER BY bucket)
+                    ) / %(seconds)s)
                     - ceil(extract(epoch FROM greatest(bucket, %(start)s)) / %(seconds)s)
                 )::int AS expected_samples,
                 temperature,
@@ -412,7 +418,6 @@ def _read_means(
                 "station_id": station_id,
                 "start": query.start,
                 "end": query.end,
-                "until": min(query.end, now),
                 "seconds": int(dataset.sample_interval.total_seconds()),
             },
         )

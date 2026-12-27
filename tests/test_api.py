@@ -284,20 +284,46 @@ def test_coverage_counts_valid_values_per_requested_field(
     assert first["coverage"] == {"temperature": 83.33, "pressure": 100}
 
 
-def test_future_has_no_expected_samples(client: TestClient) -> None:
+def test_future_start_inside_the_current_month_returns_no_buckets(
+    client: TestClient,
+) -> None:
     response = client.get(
         "/observations",
         params={
-            "start": "2028-01-01T00:00:00",
-            "end": "2028-01-02T00:00:00",
+            "start": "2027-01-02T00:00:00",
+            "end": "2027-02-01T00:00:00",
             "station": "89064",
-            "aggregation": "daily",
-            "fields": "temperature",
+            "aggregation": "monthly",
         },
     )
-    [row] = response.json()["results"][0]["data"]
-    assert row["expected_samples"] == 0
-    assert row["coverage"] == {"temperature": None}
+    assert response.status_code == 200
+    assert response.json()["partial"] is False
+    assert response.json()["results"][0]["data"] == []
+
+
+def test_current_year_includes_the_open_month_and_keeps_empty_past_months(
+    session: SyncSession, database_url: str
+) -> None:
+    save(session, DAY["start"], DAY["end"])
+    now = madrid("2026-09-16T00:00:00").astimezone(UTC)
+    with TestClient(create_app(database_url, clock=lambda: now)) as client:
+        response = client.get(
+            "/observations",
+            params={
+                "start": DAY["start"],
+                "end": "2027-01-01T00:00:00",
+                "station": "89064",
+                "aggregation": "monthly",
+            },
+        )
+
+    [station] = response.json()["results"]
+    rows = station["data"]
+    assert len(rows) == 9
+    assert rows[1]["temperature"] is None
+    assert rows[-1]["datetime"] == "2026-09-01T00:00:00+02:00"
+    assert rows[-1]["expected_samples"] == 15 * 24 * 6
+    assert station["not_loaded"][-1]["end"] == "2026-09-16T00:00:00+02:00"
 
 
 def test_empty_days_after_the_last_observation_preserve_its_time(
@@ -316,3 +342,22 @@ def test_empty_days_after_the_last_observation_preserve_its_time(
 
     [station] = response.json()["results"]
     assert station["latest_observed_at"] == "2026-01-01T23:50:00+01:00"
+
+
+def test_coverage_is_null_between_sampling_times(
+    client: TestClient, session: SyncSession
+) -> None:
+    save(session, DAY["start"], DAY["end"])
+    response = client.get(
+        "/observations",
+        params={
+            "start": "2026-01-01T10:01:00",
+            "end": "2026-01-01T10:09:00",
+            "station": "89064",
+            "aggregation": "hourly",
+            "fields": "temperature",
+        },
+    )
+    [row] = response.json()["results"][0]["data"]
+    assert row["expected_samples"] == 0
+    assert row["coverage"] == {"temperature": None}

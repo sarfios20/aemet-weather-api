@@ -230,7 +230,6 @@ def test_an_empty_month_already_downloaded_is_not_reported(
         ("10:01:00", "10:09:00", 0),
         ("10:00:00.000001", "10:10:00", 0),
         ("10:00:00", "11:00:00", 3),
-        ("11:00:00", "12:00:00", 0),
     ],
 )
 def test_only_expected_instants_inside_the_elapsed_range_count(
@@ -256,6 +255,6 @@ def test_means_and_expected_samples_use_the_same_clock(
     save(session, start, end, lambda i: float(i))
     now = madrid("2026-01-01T10:20:00").astimezone(UTC)
     data = read(conn, query(start, end, "hourly"), now)
-    assert temperatures(data) == [0.5, None]
-    assert samples(data) == [2, 0]
-    assert [point.expected_samples for point in data.points] == [2, 0]
+    assert temperatures(data) == [0.5]
+    assert samples(data) == [2]
+    assert [point.expected_samples for point in data.points] == [2]
