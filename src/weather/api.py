@@ -54,11 +54,11 @@ class Row(BaseModel):
 
 
 class StationResult(BaseModel):
-    """latest_observed_at is the last row in the range, even if its values are null."""
+    """latest_observed_at gives the last non-null time per requested field in the range."""
 
     station_id: str
     station: str
-    latest_observed_at: AwareDatetime | None
+    latest_observed_at: dict[Field, AwareDatetime | None]
     data: list[Row]
 
 
@@ -144,11 +144,13 @@ def create_app(
 
 
 def _station_result(station: store.StationData) -> StationResult:
-    latest = station.latest_observed_at
     return StationResult(
         station_id=station.station_id,
         station=AEMET_ANTARTIDA.stations[station.station_id],
-        latest_observed_at=_to_local(latest) if latest is not None else None,
+        latest_observed_at={
+            field: _to_local(moment) if moment is not None else None
+            for field, moment in station.latest_observed_at.items()
+        },
         data=[_row(point) for point in station.points],
     )
 

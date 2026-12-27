@@ -66,7 +66,7 @@ class Point:
 @dataclass(frozen=True)
 class StationData:
     station_id: str
-    latest_observed_at: datetime | None
+    latest_observed_at: Mapping[Field, datetime | None]
     points: Sequence[Point]
 
 
@@ -271,7 +271,10 @@ def read(
     Only the elapsed part of the range contributes points. `now` is UTC.
     """
     if query.start >= now:
-        return [StationData(station_id, None, []) for station_id in query.station_ids]
+        return [
+            StationData(station_id, dict.fromkeys(query.fields), [])
+            for station_id in query.station_ids
+        ]
     if query.end > now:
         query = replace(query, end=now)
     return [
@@ -285,7 +288,13 @@ def _read_station(
 ) -> StationData:
     if query.aggregation == Aggregation.NONE:
         points = _read_measurements(conn, dataset, station_id, query)
-        latest = points[-1].starts_at if points else None
+        latest = {
+            field: next(
+                (p.starts_at for p in reversed(points) if p.values[field] is not None),
+                None,
+            )
+            for field in query.fields
+        }
     else:
         points, latest = _read_means(conn, dataset, station_id, query)
     return StationData(station_id, latest, points)
@@ -313,8 +322,8 @@ def _read_measurements(
 
 def _read_means(
     conn: Connection, dataset: Dataset, station_id: str, query: Query
-) -> tuple[list[Point], datetime | None]:
-    """Return Madrid buckets, including empty ones, and the last observation time."""
+) -> tuple[list[Point], Mapping[Field, datetime | None]]:
+    """Return Madrid buckets and the last non-null observation time per field."""
     unit, step = BUCKETS[query.aggregation]
     with conn.cursor(row_factory=dict_row) as cursor:
         # The time zone is explicit in every function that cuts or adds time, so
@@ -324,7 +333,9 @@ def _read_means(
             WITH means AS (
                 SELECT
                     date_trunc(%(unit)s, observed_at, %(zone)s) AS bucket,
-                    max(observed_at) AS latest_observed_at,
+                    max(observed_at) FILTER (WHERE temperature IS NOT NULL) AS latest_temperature,
+                    max(observed_at) FILTER (WHERE pressure IS NOT NULL) AS latest_pressure,
+                    max(observed_at) FILTER (WHERE wind_speed IS NOT NULL) AS latest_wind_speed,
                     avg(temperature) AS temperature,
                     avg(pressure) AS pressure,
                     avg(wind_speed) AS wind_speed,
@@ -339,7 +350,9 @@ def _read_means(
             )
             SELECT
                 bucket,
-                latest_observed_at,
+                latest_temperature,
+                latest_pressure,
+                latest_wind_speed,
                 -- Count grid instants in [start, end) using the next Madrid
                 -- boundary. Rounding both ends up also handles partial buckets.
                 greatest(0,
@@ -377,10 +390,11 @@ def _read_means(
             },
         )
         points = []
-        latest = None
+        latest: dict[Field, datetime | None] = dict.fromkeys(query.fields)
         for row in cursor:
-            if row["latest_observed_at"] is not None:
-                latest = row["latest_observed_at"]
+            for field in query.fields:
+                if row[f"latest_{field}"] is not None:
+                    latest[field] = row[f"latest_{field}"]
             points.append(
                 Point(
                     row["bucket"],

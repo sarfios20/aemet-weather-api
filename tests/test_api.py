@@ -48,7 +48,10 @@ def test_the_example_of_the_challenge(client: TestClient, session: SyncSession) 
             {
                 "station_id": "89064",
                 "station": "JCI Estacion meteorologica",
-                "latest_observed_at": "2026-10-25T02:50:00+01:00",
+                "latest_observed_at": {
+                    "temperature": "2026-10-25T02:50:00+01:00",
+                    "wind_speed": None,
+                },
                 "data": [
                     {
                         "datetime": "2026-10-25T02:00:00+02:00",
@@ -81,7 +84,11 @@ def test_by_default_every_field_without_aggregation(
 
     [result] = response.json()["results"]
     assert len(result["data"]) == 144
-    assert result["latest_observed_at"] == "2026-01-01T23:50:00+01:00"
+    assert result["latest_observed_at"] == {
+        "temperature": "2026-01-01T23:50:00+01:00",
+        "pressure": "2026-01-01T23:50:00+01:00",
+        "wind_speed": None,
+    }
     assert result["data"][0] == {
         "datetime": "2026-01-01T00:00:00+01:00",
         "temperature": 1.0,
@@ -134,8 +141,12 @@ def test_a_station_without_measurements_keeps_its_own_result(
 
     assert response.status_code == 200
     first, second = response.json()["results"]
-    assert first["latest_observed_at"] == "2026-01-01T23:50:00+01:00"
-    assert second["latest_observed_at"] is None
+    assert first["latest_observed_at"]["temperature"] == "2026-01-01T23:50:00+01:00"
+    assert second["latest_observed_at"] == {
+        "temperature": None,
+        "pressure": None,
+        "wind_speed": None,
+    }
     assert first["data"][0]["coverage"]["temperature"] == 100
     assert second["data"][0]["coverage"]["temperature"] == 0
     assert second["station"] == "GdC Estacion meteorologica"
@@ -153,7 +164,7 @@ def test_empty_results_are_independent_of_sync_history(
     response = client.get("/observations", params=params)
     assert response.status_code == 200
     [station] = response.json()["results"]
-    assert station["latest_observed_at"] is None
+    assert station["latest_observed_at"] == {"temperature": None}
     if aggregation == "none":
         assert station["data"] == []
     else:
@@ -170,18 +181,21 @@ def test_empty_results_are_independent_of_sync_history(
     assert client.get("/observations", params=params).json() == response.json()
 
 
-def test_last_observation_is_independent_of_field_availability(
-    client: TestClient, session: SyncSession
+@pytest.mark.parametrize("aggregation", ["none", "hourly", "daily", "monthly"])
+def test_last_valid_time_per_field_ignores_trailing_nulls(
+    client: TestClient, session: SyncSession, aggregation: str
 ) -> None:
-    save(session, DAY["start"], DAY["end"])
+    save(session, DAY["start"], DAY["end"], lambda i: 0.0 if i == 2 else None)
     response = client.get(
         "/observations",
-        params=DAY
-        | {"station": "89064", "aggregation": "daily", "fields": "wind_speed"},
+        params=DAY | {"station": "89064", "aggregation": aggregation},
     )
     [station] = response.json()["results"]
-    assert station["latest_observed_at"] == "2026-01-01T23:50:00+01:00"
-    assert station["data"][0]["coverage"] == {"wind_speed": 0}
+    assert station["latest_observed_at"] == {
+        "temperature": "2026-01-01T00:20:00+01:00",
+        "pressure": "2026-01-01T23:50:00+01:00",
+        "wind_speed": None,
+    }
 
 
 def test_requesting_the_current_year_returns_elapsed_measurements(
@@ -355,7 +369,7 @@ def test_empty_days_after_the_last_observation_preserve_its_time(
     )
 
     [station] = response.json()["results"]
-    assert station["latest_observed_at"] == "2026-01-01T23:50:00+01:00"
+    assert station["latest_observed_at"]["temperature"] == "2026-01-01T23:50:00+01:00"
 
 
 def test_coverage_is_null_between_sampling_times(
