@@ -130,7 +130,7 @@ Finally, the window is recorded in `coverage`.
 
 It is the only component that calls AEMET and the only one that writes to
 Postgres. It is a program that makes one pass and exits. In Azure a scheduled job
-starts it every day; locally, Docker Compose runs it once at startup.
+should start it every two hours UTC. Locally, run it manually or use cron.
 
 ### One pass
 
@@ -174,16 +174,19 @@ month and compared with the coverage:
 | Month | Queried again |
 |---|---|
 | Never queried | On the next pass |
-| Incomplete or empty | The next day |
-| Complete | After 7 days, in case AEMET corrects something |
+| Current month in Madrid | Every 2 hours |
+| Previous month in Madrid | Every 12 hours |
+| Other months that ended less than 90 days ago | Every 24 hours if incomplete or empty, every 7 days if complete |
+| Months that ended at least 90 days ago | Every 7 days if incomplete or empty, every 30 days if complete |
 
 A month is complete if it has ended and has one row for every 10 minutes: January
 has 4,464. AEMET accepts these months in one call, including October, which has an
-extra hour. On the first load there is no coverage and every month is due. With
-today's data that is about 28 downloads per day.
-
-The intervals count calendar days in UTC, not hours. Otherwise a job that starts
-a few seconds earlier than the day before would skip a day.
+extra hour. On the first load there is no coverage and every month is due.
+The schedule follows the challenge's assumption of several publications a day.
+The job runs at even UTC hours. Each successful download belongs to the two-hour
+cycle in which it was saved. For example, a save at 10:00:30 is eligible again at
+12:00:00 for the current month. An immediate retry skips successful windows.
+The age threshold is measured from the end of the Madrid month in UTC.
 
 AEMET sends missing values as the text `"NaN"`. They are stored as null.
 
@@ -213,7 +216,7 @@ A failure never deletes or overwrites stored data.
 | 429 | Pauses all calls to that provider, then retries |
 | Three windows in a row without an answer | Ends the pass with an error. The provider is down, and the next pass continues |
 | Any other response we do not understand | Does not retry. Logs it and continues with the next window |
-| 401 or 403 | Logs a critical error and exits with an error: the key is not valid. Azure retries it a limited number of times and then waits until the next day |
+| 401 or 403 | Logs a critical error and exits with an error: the key is not valid. Azure retries it a limited number of times and then waits until the next scheduled run |
 | "No data" (HTTP 200 with `estado` 404) | Not a failure. Saves the window as empty |
 
 If any window fails, the pass exits with an error so that Azure retries it. The
@@ -260,7 +263,9 @@ GET /observations
           "datetime": "2025-10-26T01:00:00+02:00",
           "temperature": -2.25,
           "wind_speed": 2.93,
-          "samples": {"temperature": 6, "wind_speed": 6}
+          "samples": {"temperature": 6, "wind_speed": 6},
+          "expected_samples": 6,
+          "coverage": {"temperature": 100.0, "wind_speed": 100.0}
         }
       ],
       "not_loaded": []
@@ -272,6 +277,14 @@ GET /observations
 - `samples` says how many values each mean comes from. In July 2024 the mean of
   Gabriel de Castilla comes from 457 values out of 4,464. It is not present with
   `aggregation=none`.
+- `expected_samples` counts ten-minute instants in the intersection of the bucket,
+  the request and elapsed time. The end is exclusive. A 23-hour day has 138
+  expected samples and a 25-hour day has 150.
+- `coverage` gives 100 times the valid count divided by that expected count per
+  requested field, rounded to two decimals. Zero valid values give 0% when
+  samples were expected. A zero denominator gives null. Both new fields are
+  omitted for raw measurements. Periods awaiting download still count towards
+  the denominator.
 - `not_loaded` lists the parts of the range that we have not downloaded yet.
 - Means are rounded to two decimals. AEMET sends one.
 - A bucket without values is returned with nulls. With `aggregation=none` no rows
@@ -329,13 +342,13 @@ The result does not depend on the server's time zone.
 
 ## Deployment
 
-Locally, Docker Compose starts Postgres, runs the synchronizer and starts the
-API. The submission is also deployed to Azure:
+Locally, Docker Compose starts Postgres. Run the synchronizer and API as shown
+in the [README](../README.md). Proposed Azure setup follows.
 
 | Component | Where |
 |---|---|
 | API | Container App with several replicas. A health check restarts any that fail |
-| Synchronizer | Container Apps scheduled job, once a day |
+| Synchronizer | Container Apps scheduled job, `0 */2 * * *` UTC |
 | Postgres | Azure Database for PostgreSQL |
 | Front end | A small website that only calls the API |
 | Synthetic traffic | A separate program that calls the API like any other client |
@@ -356,8 +369,13 @@ Locally the logs are read directly.
 | Question | What is measured | Alert |
 |---|---|---|
 | Is the API working? | Requests, errors and latency | Many 5xx errors for several minutes |
-| Is the data up to date? | Last successful pass, windows downloaded and failed | Two days without a successful pass, or the key is not valid |
+| Is the data up to date? | Last successful pass, windows downloaded and failed | Two cycles without a current-month refresh, or invalid credentials |
 | Are we protecting AEMET? | Calls to AEMET and client requests, on the same chart | None |
+
+When a pass starts, a current month with a previous success at least two
+cycles ago emits a `station synchronization delayed` warning per affected
+station. An empty successful response counts as a refresh. A stopped job cannot
+write warnings. Detecting missing runs requires an external check of the logs.
 
 What gets logged:
 

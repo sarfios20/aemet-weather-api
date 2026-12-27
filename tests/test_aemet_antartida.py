@@ -86,26 +86,61 @@ def test_a_new_month_starts_at_midnight_in_madrid() -> None:
 
 
 @pytest.mark.parametrize(
-    ("complete", "last_queried_at", "due"),
+    ("months_back", "complete", "hours"),
     [
-        pytest.param(False, NOW - timedelta(hours=6), False, id="incomplete, today"),
-        # Yesterday's job started 30 seconds later than today's.
-        pytest.param(
-            False,
-            NOW - timedelta(days=1) + timedelta(seconds=30),
-            True,
-            id="incomplete, yesterday",
-        ),
-        pytest.param(True, NOW - timedelta(days=6), False, id="complete, 6 days"),
-        pytest.param(True, NOW - timedelta(days=7), True, id="complete, 7 days"),
+        (0, False, 2),
+        (1, False, 12),
+        (1, True, 12),
+        (2, False, 24),
+        (2, True, 7 * 24),
+        (11, False, 7 * 24),
+        (11, True, 30 * 24),
     ],
 )
-def test_when_a_month_is_asked_for_again(
-    complete: bool, last_queried_at: datetime, due: bool
-) -> None:
-    coverage = [Coverage(JANUARY, last_queried_at, complete)]
+def test_refresh_uses_utc_cycles(months_back: int, complete: bool, hours: int) -> None:
+    api = sending([])
+    window = api.pending([], NOW)[months_back * 2]
+    # Saving a little later last time must not skip this run.
+    saved = NOW - timedelta(hours=hours) + timedelta(seconds=30)
+    coverage = [Coverage(window, saved, complete)]
+    assert window not in api.pending(coverage, NOW - timedelta(minutes=1))
+    assert window in api.pending(coverage, NOW)
 
-    assert (JANUARY in sending([]).pending(coverage, NOW)) is due
+
+def test_age_is_measured_from_the_end_of_the_month() -> None:
+    boundary = JANUARY.end + timedelta(days=90)
+    coverage = [Coverage(JANUARY, boundary - timedelta(days=2), False)]
+    api = sending([])
+    assert JANUARY in api.pending(coverage, boundary - timedelta(seconds=1))
+    assert JANUARY not in api.pending(coverage, boundary)
+
+
+def test_december_switches_to_previous_month_at_madrid_midnight() -> None:
+    api = sending([])
+    december = api.pending([], NOW)[0]
+    coverage = [Coverage(december, december.end - timedelta(hours=3), False)]
+    assert december in api.pending(coverage, december.end - timedelta(seconds=1))
+    assert december not in api.pending(coverage, december.end)
+
+
+def test_warning_after_two_cycles_without_a_success(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    api = sending([])
+    window = api.pending([], NOW)[0]
+    coverage = [Coverage(window, NOW, False)]
+    api.pending(coverage, NOW + timedelta(hours=2))
+    assert not caplog.records
+    api.pending(coverage, NOW + timedelta(hours=4))
+    [record] = caplog.records
+    assert record.levelname == "WARNING"
+    assert record.getMessage() == "station synchronization delayed"
+    assert record.data == {
+        "station_id": window.station_id,
+        "last_successful_sync": NOW.isoformat(),
+        "hours_since_sync": 4,
+        "expected_interval_hours": 2,
+    }
 
 
 def test_rows_are_translated() -> None:

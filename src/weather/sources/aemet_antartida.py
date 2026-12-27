@@ -1,6 +1,7 @@
 """AEMET's Antarctic stations: which months to download, and how."""
 
 import json
+import logging
 import math
 from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
@@ -8,12 +9,8 @@ from typing import Any
 
 import httpx
 
-from weather.config import (
-    AEMET_ANTARTIDA_FIRST_MONTH,
-    AEMET_ANTARTIDA_RECHECK_COMPLETE_DAYS,
-    AEMET_ANTARTIDA_RECHECK_INCOMPLETE_DAYS,
-    LOCAL_TIME_ZONE,
-)
+from weather import config
+from weather.config import AEMET_ANTARTIDA_FIRST_MONTH, LOCAL_TIME_ZONE
 from weather.datasets import AEMET_ANTARTIDA
 from weather.models import Coverage, Download, Observation, Window
 from weather.sources.errors import (
@@ -27,7 +24,7 @@ URL = (
     "https://opendata.aemet.es/opendata/api/antartida/datos"
     "/fechaini/{start}/fechafin/{end}/estacion/{station_id}"
 )
-TIME_BETWEEN_ROWS = timedelta(minutes=10)
+logger = logging.getLogger(__name__)
 
 
 class AemetAntartida:
@@ -42,7 +39,21 @@ class AemetAntartida:
     def pending(self, coverage: Sequence[Coverage], now: datetime) -> list[Window]:
         """Return the months to download, most recent first. `now` must be in UTC."""
         covered = {c.window: c for c in coverage}
-        return [w for w in _windows_until(now) if _is_due(covered.get(w), now)]
+        pending = []
+        for window in _windows_until(now):
+            last = covered.get(window)
+            if last is None:
+                pending.append(window)
+                continue
+
+            # Compare scheduled runs, allowing a few seconds of start-up jitter.
+            elapsed = _cycle_start(now) - _cycle_start(last.last_queried_at)
+            interval = _refresh_interval(last, now)
+            if elapsed >= interval:
+                pending.append(window)
+            if window.end > now and elapsed >= 2 * interval:
+                _log_delay(last, now, interval)
+        return pending
 
     def fetch(self, window: Window) -> Download:
         """Download a month. It takes two requests to AEMET.
@@ -64,7 +75,7 @@ class AemetAntartida:
             raise SourceError(f"Unexpected AEMET response: {error!r}") from error
 
         # Rows only exist for the past, so a full month has also ended.
-        expected_rows = (window.end - window.start) // TIME_BETWEEN_ROWS
+        expected_rows = (window.end - window.start) // self.dataset.sample_interval
         return Download(observations, complete=len(observations) == expected_rows)
 
     def _get(self, url: str, headers: Mapping[str, str] | None = None) -> Any:
@@ -103,15 +114,39 @@ def _next_month(month_start: datetime) -> datetime:
     return (month_start + timedelta(days=31)).replace(day=1)
 
 
-def _is_due(coverage: Coverage | None, now: datetime) -> bool:
-    if coverage is None:
-        return True
-    # Whole days, not hours: the daily job may start a few seconds earlier than
-    # the day before.
-    days_since_query = (now.date() - coverage.last_queried_at.date()).days
-    if coverage.complete:
-        return days_since_query >= AEMET_ANTARTIDA_RECHECK_COMPLETE_DAYS
-    return days_since_query >= AEMET_ANTARTIDA_RECHECK_INCOMPLETE_DAYS
+def _log_delay(last: Coverage, now: datetime, interval: timedelta) -> None:
+    hour = timedelta(hours=1)
+    fields = {
+        "station_id": last.window.station_id,
+        "last_successful_sync": last.last_queried_at.isoformat(),
+        "hours_since_sync": round((now - last.last_queried_at) / hour, 2),
+        "expected_interval_hours": interval / hour,
+    }
+    logger.warning("station synchronization delayed", extra={"data": fields})
+
+
+def _cycle_start(moment: datetime) -> datetime:
+    midnight = moment.replace(hour=0, minute=0, second=0, microsecond=0)
+    return moment - (moment - midnight) % config.SYNC_CYCLE
+
+
+def _refresh_interval(last: Coverage, now: datetime) -> timedelta:
+    end = last.window.end
+    if end > now:
+        return config.SYNC_CYCLE
+    if _next_month(end.astimezone(LOCAL_TIME_ZONE)) > now:
+        return config.PREVIOUS_MONTH_REFRESH
+    if now - end >= config.OLD_MONTH_AGE:
+        return (
+            config.OLD_COMPLETE_REFRESH
+            if last.complete
+            else config.OLD_INCOMPLETE_REFRESH
+        )
+    return (
+        config.RECENT_COMPLETE_REFRESH
+        if last.complete
+        else config.RECENT_INCOMPLETE_REFRESH
+    )
 
 
 def _url(window: Window) -> str:

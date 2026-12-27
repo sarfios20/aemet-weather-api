@@ -1,7 +1,8 @@
 import json
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 from psycopg import Connection
 
@@ -9,6 +10,7 @@ from weather import config, store
 from weather.datasets import Dataset
 from weather.logs import JsonFormatter
 from weather.models import Coverage, Download, Observation, Window
+from weather.sources.aemet_antartida import AemetAntartida
 from weather.sources.errors import (
     InvalidCredentials,
     RateLimited,
@@ -42,7 +44,7 @@ class FakeSource:
     Windows without a list are downloaded at the first attempt.
     """
 
-    dataset = Dataset("test", "monthly", {"1": "Test station"})
+    dataset = Dataset("test", "monthly", timedelta(minutes=10), {"1": "Test station"})
 
     def __init__(self, answers: dict[Window, list[Download | Exception]]) -> None:
         self.answers = answers
@@ -174,3 +176,31 @@ def test_corrections_are_logged_with_an_example(
         {"temp": 1.0},
         {"temp": 2.0},
     )
+
+
+def test_only_failed_station_is_retried_in_the_same_cycle(session: SyncSession) -> None:
+    calls = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        station = request.url.path.split("/")[-1]
+        calls.append(station)
+        if len(calls) == 1:
+            return httpx.Response(400)
+        return httpx.Response(200, json={"estado": 404, "descripcion": "no data"})
+
+    # First month in the dataset, so only two windows exist.
+    now = datetime(2024, 1, 5, 12, 0, 30, tzinfo=UTC)
+    with httpx.Client(transport=httpx.MockTransport(answer)) as client:
+        source = AemetAntartida("unused", client)
+
+        def run_at(moment: datetime) -> bool:
+            return run_pass(session, source, clock=lambda: moment, sleep=lambda _: None)
+
+        assert not run_at(now)
+        assert calls == ["89064", "89070"]
+        assert run_at(now + timedelta(minutes=5))
+        assert calls == ["89064", "89070", "89064"]
+        assert run_at(now + timedelta(minutes=10))
+        assert len(calls) == 3
+        assert run_at(now.replace(hour=14, second=0))
+        assert calls[3:] == ["89064", "89070"]

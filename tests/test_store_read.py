@@ -123,6 +123,7 @@ def test_days_and_months_follow_madrid(
     data = read(conn, query(start, end, aggregation))
 
     assert dict(zip(labels(data), samples(data), strict=True)) == expected
+    assert [point.expected_samples for point in data.points] == list(expected.values())
 
 
 def test_missing_values_do_not_count(
@@ -219,3 +220,42 @@ def test_an_empty_month_already_downloaded_is_not_reported(
 
     assert data.not_loaded == []
     assert temperatures(data) == [None]
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "expected"),
+    [
+        ("10:03:00", "10:21:00", 2),
+        ("10:00:00", "10:20:00", 2),
+        ("10:01:00", "10:09:00", 0),
+        ("10:00:00.000001", "10:10:00", 0),
+        ("10:00:00", "11:00:00", 3),
+        ("11:00:00", "12:00:00", 0),
+    ],
+)
+def test_only_expected_instants_inside_the_elapsed_range_count(
+    conn: Connection, start: str, end: str, expected: int
+) -> None:
+    day = "2026-01-01T"
+    asked = query(day + start, day + end, "hourly")
+    [point] = read(conn, asked, madrid(day + "10:25:00").astimezone(UTC)).points
+    assert point.expected_samples == expected
+
+
+@pytest.mark.parametrize(("year", "expected"), [(2024, 4176), (2026, 4032)])
+def test_february_expected_samples(conn: Connection, year: int, expected: int) -> None:
+    asked = query(f"{year}-02-01T00:00:00", f"{year}-03-01T00:00:00", "monthly")
+    [point] = read(conn, asked).points
+    assert point.expected_samples == expected
+
+
+def test_means_and_expected_samples_use_the_same_clock(
+    session: store.SyncSession, conn: Connection
+) -> None:
+    start, end = "2026-01-01T10:00:00", "2026-01-01T12:00:00"
+    save(session, start, end, lambda i: float(i))
+    now = madrid("2026-01-01T10:20:00").astimezone(UTC)
+    data = read(conn, query(start, end, "hourly"), now)
+    assert temperatures(data) == [0.5, None]
+    assert samples(data) == [2, 0]
+    assert [point.expected_samples for point in data.points] == [2, 0]

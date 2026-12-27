@@ -33,6 +33,14 @@ class Samples(BaseModel):
     wind_speed: int | None = None
 
 
+class SampleCoverage(BaseModel):
+    """Percentage of expected readings with a value, null if none were expected."""
+
+    temperature: float | None = None
+    pressure: float | None = None
+    wind_speed: float | None = None
+
+
 class Row(BaseModel):
     """A measurement or a mean. Only the requested fields are present."""
 
@@ -41,6 +49,8 @@ class Row(BaseModel):
     pressure: float | None = None
     wind_speed: float | None = None
     samples: Samples | None = None
+    expected_samples: int | None = None
+    coverage: SampleCoverage | None = None
 
 
 class NotLoaded(BaseModel):
@@ -163,7 +173,18 @@ def _row(point: store.Point) -> Row:
         field: None if value is None else round(value, config.MEAN_DECIMALS)
         for field, value in point.values.items()
     }
-    return Row(datetime=datetime_, **means, samples=Samples(**point.samples))
+    expected = point.expected_samples
+    coverage = {
+        field: round(100 * count / expected, 2) if expected else None
+        for field, count in point.samples.items()
+    }
+    return Row(
+        datetime=datetime_,
+        **means,
+        samples=Samples(**point.samples),
+        expected_samples=expected,
+        coverage=SampleCoverage(**coverage),
+    )
 
 
 def _to_local(moment: datetime) -> datetime:

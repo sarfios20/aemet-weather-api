@@ -60,6 +60,7 @@ class Point:
     starts_at: datetime  # in UTC
     values: Mapping[Field, float | None]
     samples: Mapping[Field, int] | None  # values behind each mean, if it is one
+    expected_samples: int | None = None
 
 
 @dataclass(frozen=True)
@@ -292,7 +293,7 @@ def _read_station(
     if query.aggregation == Aggregation.NONE:
         points = _read_measurements(conn, dataset, station_id, query)
     else:
-        points = _read_means(conn, dataset, station_id, query)
+        points = _read_means(conn, dataset, station_id, query, now)
     return StationData(station_id, points, not_loaded)
 
 
@@ -348,7 +349,7 @@ def _read_measurements(
 
 
 def _read_means(
-    conn: Connection, dataset: Dataset, station_id: str, query: Query
+    conn: Connection, dataset: Dataset, station_id: str, query: Query, now: datetime
 ) -> list[Point]:
     """Return one point per bucket in Madrid time, including the empty ones."""
     unit, step = BUCKETS[query.aggregation]
@@ -369,11 +370,19 @@ def _read_means(
                 FROM observations
                 WHERE provider = %(provider)s AND dataset = %(dataset)s
                   AND station_id = %(station_id)s
-                  AND observed_at >= %(start)s AND observed_at < %(end)s
+                  AND observed_at >= %(start)s AND observed_at < %(until)s
                 GROUP BY bucket
             )
             SELECT
                 bucket,
+                -- Count grid instants in [start, end) using the next Madrid
+                -- boundary. Rounding both ends up also handles partial buckets.
+                greatest(0,
+                    ceil(extract(epoch FROM least(
+                        lead(bucket, 1, %(end)s) OVER (ORDER BY bucket), %(until)s
+                    )) / %(seconds)s)
+                    - ceil(extract(epoch FROM greatest(bucket, %(start)s)) / %(seconds)s)
+                )::int AS expected_samples,
                 temperature,
                 pressure,
                 wind_speed,
@@ -399,12 +408,15 @@ def _read_means(
                 "station_id": station_id,
                 "start": query.start,
                 "end": query.end,
+                "until": min(query.end, now),
+                "seconds": int(dataset.sample_interval.total_seconds()),
             },
         )
         return [
             Point(
                 row["bucket"],
                 {f: row[f] for f in query.fields},
+                expected_samples=row["expected_samples"],
                 samples={f: row[f"{f}_samples"] for f in query.fields},
             )
             for row in cursor

@@ -53,12 +53,16 @@ def test_the_example_of_the_challenge(client: TestClient, session: SyncSession) 
                         "temperature": 0.83,
                         "wind_speed": None,
                         "samples": {"temperature": 6, "wind_speed": 0},
+                        "expected_samples": 6,
+                        "coverage": {"temperature": 100.0, "wind_speed": 0.0},
                     },
                     {
                         "datetime": "2026-10-25T02:00:00+01:00",
                         "temperature": 1.0,
                         "wind_speed": None,
                         "samples": {"temperature": 6, "wind_speed": 0},
+                        "expected_samples": 6,
+                        "coverage": {"temperature": 100.0, "wind_speed": 0.0},
                     },
                 ],
                 "not_loaded": [],
@@ -129,6 +133,8 @@ def test_a_station_that_is_not_loaded_is_reported(
     assert response.status_code == 200
     loaded, not_loaded = response.json()["results"]
     assert loaded["not_loaded"] == []
+    assert loaded["data"][0]["coverage"]["temperature"] == 100
+    assert not_loaded["data"][0]["coverage"]["temperature"] == 0
     assert not_loaded["station"] == "GdC Estacion meteorologica"
     assert not_loaded["not_loaded"] == [
         {"start": "2026-01-01T00:00:00+01:00", "end": "2026-01-02T00:00:00+01:00"}
@@ -227,3 +233,38 @@ def test_an_unexpected_error_is_logged_and_hidden(
     [record] = [r for r in caplog.records if r.getMessage() == "request crashed"]
     assert record.data["request_id"] == response.headers["X-Request-ID"]
     assert "internal detail" in JsonFormatter().format(record)
+
+
+def test_coverage_counts_valid_values_per_requested_field(
+    client: TestClient, session: SyncSession
+) -> None:
+    save(session, DAY["start"], DAY["end"], lambda i: None if i == 1 else 0.0)
+    response = client.get(
+        "/observations",
+        params=DAY
+        | {
+            "station": "89064",
+            "aggregation": "hourly",
+            "fields": ["temperature", "pressure"],
+        },
+    )
+    first = response.json()["results"][0]["data"][0]
+    assert first["temperature"] == 0
+    assert first["expected_samples"] == 6
+    assert first["coverage"] == {"temperature": 83.33, "pressure": 100}
+
+
+def test_future_has_no_expected_samples(client: TestClient) -> None:
+    response = client.get(
+        "/observations",
+        params={
+            "start": "2028-01-01T00:00:00",
+            "end": "2028-01-02T00:00:00",
+            "station": "89064",
+            "aggregation": "daily",
+            "fields": "temperature",
+        },
+    )
+    [row] = response.json()["results"][0]["data"]
+    assert row["expected_samples"] == 0
+    assert row["coverage"] == {"temperature": None}

@@ -1,6 +1,6 @@
 """Settings that can be tuned without touching the code that uses them."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 # The time zone of our users. Their hours, days and months follow it. Inside,
@@ -10,10 +10,14 @@ LOCAL_TIME_ZONE = ZoneInfo("Europe/Madrid")
 # Antarctic data is loaded from this month onwards.
 AEMET_ANTARTIDA_FIRST_MONTH = datetime(2024, 1, 1, tzinfo=LOCAL_TIME_ZONE)
 
-# Days before asking AEMET again for a month. Incomplete ones may still be
-# published. Complete ones are checked in case AEMET corrects something.
-AEMET_ANTARTIDA_RECHECK_INCOMPLETE_DAYS = 1
-AEMET_ANTARTIDA_RECHECK_COMPLETE_DAYS = 7
+# Run the job every two hours UTC. Keep refresh intervals in whole job cycles.
+SYNC_CYCLE = timedelta(hours=2)
+PREVIOUS_MONTH_REFRESH = timedelta(hours=12)
+OLD_MONTH_AGE = timedelta(days=90)
+RECENT_INCOMPLETE_REFRESH = timedelta(days=1)
+RECENT_COMPLETE_REFRESH = timedelta(days=7)
+OLD_INCOMPLETE_REFRESH = timedelta(days=7)
+OLD_COMPLETE_REFRESH = timedelta(days=30)
 
 # AEMET allows 40 requests per minute, and each download takes two.
 SECONDS_BETWEEN_DOWNLOADS = 3
