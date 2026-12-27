@@ -21,6 +21,20 @@ def client(session: SyncSession, database_url: str) -> Iterator[TestClient]:
         yield client
 
 
+def test_every_listed_station_can_be_queried_without_measurements(
+    client: TestClient,
+) -> None:
+    stations = client.get("/stations").json()
+    ids = [s["station_id"] for s in stations]
+    assert {"89064", "89070"} <= set(ids)
+
+    response = client.get("/observations", params=DAY | {"station": ids})
+    assert [
+        {"station_id": s["station_id"], "station": s["station"]}
+        for s in response.json()["results"]
+    ] == stations
+
+
 def test_the_example_of_the_challenge(client: TestClient, session: SyncSession) -> None:
     # The mean of 0, 1, 1, 1, 1, 1 is 0.8333.
     save(

@@ -17,12 +17,18 @@ import uvicorn
 from fastapi import FastAPI, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import AwareDatetime, BaseModel
+from pydantic import Field as ModelField
 
 from weather import config, logs, store
 from weather.datasets import AEMET_ANTARTIDA
 from weather.query import Aggregation, Field, InvalidQuery, parse_query
 
 logger = logging.getLogger(__name__)
+
+
+class Station(BaseModel):
+    station_id: str
+    station: str
 
 
 class Samples(BaseModel):
@@ -44,10 +50,12 @@ class SampleCoverage(BaseModel):
 class Row(BaseModel):
     """A measurement or a mean. Only the requested fields are present."""
 
-    datetime: AwareDatetime
-    temperature: float | None = None
-    pressure: float | None = None
-    wind_speed: float | None = None
+    datetime: AwareDatetime = ModelField(
+        description="Reading time or start of the interval in Europe/Madrid, with offset."
+    )
+    temperature: float | None = ModelField(None, description="Air temperature in °C.")
+    pressure: float | None = ModelField(None, description="Air pressure in hPa.")
+    wind_speed: float | None = ModelField(None, description="Wind speed in m/s.")
     samples: Samples | None = None
     expected_samples: int | None = None
     coverage: SampleCoverage | None = None
@@ -95,8 +103,17 @@ def create_app(
     app.add_exception_handler(InvalidQuery, _invalid_query)
     app.add_exception_handler(psycopg.OperationalError, _database_unavailable)
 
+    @app.get("/stations", summary="List available stations")
+    def stations() -> list[Station]:
+        """Use each station_id as a station parameter in GET /observations."""
+        return [
+            Station(station_id=station_id, station=name)
+            for station_id, name in AEMET_ANTARTIDA.stations.items()
+        ]
+
     @app.get(
         "/observations",
+        summary="Get ten-minute readings or mean values by station",
         # Leaves out the fields that were not requested, but not the null ones.
         response_model_exclude_unset=True,
         responses={503: {"description": "PostgreSQL is unavailable"}},
@@ -104,23 +121,55 @@ def create_app(
     def observations(
         request: Request,
         station: Annotated[
-            list[str], Query(description="Identifiers: 89064 or 89070. Repeatable.")
+            list[str],
+            Query(
+                description="89064 (Juan Carlos I) or 89070 (Gabriel de Castilla). Repeat for both.",
+                openapi_examples={"Juan Carlos I": {"value": ["89064"]}},
+            ),
         ],
         start: Annotated[
-            str, Query(description="Included. Madrid time if it has no offset.")
+            str,
+            Query(
+                description="Inclusive. Madrid time unless an offset is given.",
+                openapi_examples={"Start of January": {"value": "2025-01-01T00:00:00"}},
+            ),
         ],
         end: Annotated[
-            str, Query(description="Not included. Madrid time if it has no offset.")
+            str,
+            Query(
+                description="Exclusive. Future periods are omitted.",
+                openapi_examples={"Next midnight": {"value": "2025-01-02T00:00:00"}},
+            ),
         ],
         fields: Annotated[
             list[Field],
             Query(
                 default_factory=list,
-                description="All of them by default. Repeatable.",
+                description="Repeat to select fields. Omit for temperature (°C), pressure (hPa) and wind speed (m/s).",
             ),
         ],
-        aggregation: Aggregation = Aggregation.NONE,
+        aggregation: Annotated[
+            Aggregation,
+            Query(description="Choose none for the original ten-minute readings."),
+        ] = Aggregation.NONE,
     ) -> Observations:
+        """Dates start in January 2024. Use `YYYY-MM-DDTHH:MM:SS` in Madrid time
+        or supply an offset. During the repeated hour in October, specify the offset.
+        Encode a literal `+` in a URL as `%2B`.
+
+        Means ignore missing values. An empty interval has null means.
+        Each station's `summary` gives coverage over the elapsed range.
+        Aggregated rows also show coverage per interval. A coverage of 0% means
+        no valid readings. Null means no readings were expected.
+
+        **Try a query**
+
+        - [Ten-minute readings](/observations?station=89064&start=2025-01-01T00:00:00&end=2025-01-01T01:00:00)
+        - [Compare daily wind speeds](/observations?station=89064&station=89070&start=2025-01-01T00:00:00&end=2025-01-08T00:00:00&fields=wind_speed&aggregation=daily)
+        - [Both 02:00 hours in October](/observations?station=89064&start=2025-10-26T01:00:00&end=2025-10-26T04:00:00&aggregation=hourly)
+        - [Missing wind readings in July](/observations?station=89070&start=2024-07-01T00:00:00&end=2024-08-01T00:00:00&fields=wind_speed&aggregation=monthly)
+        - [Two years of monthly means](/observations?station=89064&start=2024-01-01T00:00:00&end=2026-01-01T00:00:00&aggregation=monthly)
+        """
         query = parse_query(
             station_ids=station,
             start=start,
