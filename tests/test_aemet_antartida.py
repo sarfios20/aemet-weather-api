@@ -123,26 +123,6 @@ def test_december_switches_to_previous_month_at_madrid_midnight() -> None:
     assert december not in api.pending(coverage, december.end)
 
 
-def test_warning_after_two_cycles_without_a_success(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    api = sending([])
-    window = api.pending([], NOW)[0]
-    coverage = [Coverage(window, NOW, False)]
-    api.pending(coverage, NOW + timedelta(hours=2))
-    assert not caplog.records
-    api.pending(coverage, NOW + timedelta(hours=4))
-    [record] = caplog.records
-    assert record.levelname == "WARNING"
-    assert record.getMessage() == "station synchronization delayed"
-    assert record.data == {
-        "station_id": window.station_id,
-        "last_successful_sync": NOW.isoformat(),
-        "hours_since_sync": 4,
-        "expected_interval_hours": 2,
-    }
-
-
 def test_rows_are_translated() -> None:
     download = sending(ROWS).fetch(JANUARY)
 

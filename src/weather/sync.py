@@ -70,6 +70,7 @@ def run_pass(
                 logger.error("provider is down")
                 break
         else:
+            logger.info("window saved", extra={"data": _fields(window)})
             saved += 1
             unavailable_in_a_row = 0
             _log_corrections(window, result)

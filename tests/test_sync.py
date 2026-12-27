@@ -4,7 +4,8 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
-from psycopg import Connection
+from psycopg import Connection, sql
+from psycopg.errors import CheckViolation
 
 from weather import config, store
 from weather.datasets import Dataset
@@ -89,6 +90,25 @@ def test_after_a_crash_the_next_pass_continues(database_url: str) -> None:
 
     assert ok
     assert second.fetched == WINDOWS[2:]
+
+
+def test_only_committed_windows_are_logged_as_saved(
+    conn: Connection, session: SyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO", logger="weather.sync")
+    # The first window commits. The second downloads but fails to save.
+    conn.execute(
+        sql.SQL("ALTER TABLE coverage ADD CHECK (window_start <> {})").format(
+            sql.Literal(WINDOWS[1].start)
+        )
+    )
+
+    with pytest.raises(CheckViolation):
+        run(session, FakeSource({}))
+
+    [saved] = [r for r in caplog.records if r.getMessage() == "window saved"]
+    assert saved.data["station_id"] == WINDOWS[0].station_id
+    assert saved.data["window_start"] == WINDOWS[0].start.isoformat()
 
 
 def test_temporary_failures_are_retried_with_longer_waits(session: SyncSession) -> None:

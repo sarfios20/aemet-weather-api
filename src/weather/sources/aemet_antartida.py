@@ -1,7 +1,6 @@
 """AEMET's Antarctic stations: which months to download, and how."""
 
 import json
-import logging
 import math
 from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
@@ -24,7 +23,6 @@ URL = (
     "https://opendata.aemet.es/opendata/api/antartida/datos"
     "/fechaini/{start}/fechafin/{end}/estacion/{station_id}"
 )
-logger = logging.getLogger(__name__)
 
 
 class AemetAntartida:
@@ -51,8 +49,6 @@ class AemetAntartida:
             interval = _refresh_interval(last, now)
             if elapsed >= interval:
                 pending.append(window)
-            if window.end > now and elapsed >= 2 * interval:
-                _log_delay(last, now, interval)
         return pending
 
     def fetch(self, window: Window) -> Download:
@@ -112,17 +108,6 @@ def _windows_until(now: datetime) -> Iterator[Window]:
 
 def _next_month(month_start: datetime) -> datetime:
     return (month_start + timedelta(days=31)).replace(day=1)
-
-
-def _log_delay(last: Coverage, now: datetime, interval: timedelta) -> None:
-    hour = timedelta(hours=1)
-    fields = {
-        "station_id": last.window.station_id,
-        "last_successful_sync": last.last_queried_at.isoformat(),
-        "hours_since_sync": round((now - last.last_queried_at) / hour, 2),
-        "expected_interval_hours": interval / hour,
-    }
-    logger.warning("station synchronization delayed", extra={"data": fields})
 
 
 def _cycle_start(moment: datetime) -> datetime:
