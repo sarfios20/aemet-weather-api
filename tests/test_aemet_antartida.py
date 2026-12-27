@@ -239,3 +239,17 @@ def test_rows_from_another_station_are_rejected() -> None:
 def test_an_unknown_value_is_not_taken_as_missing() -> None:
     with pytest.raises(SourceError, match="temp is not a number: 'Ip'"):
         sending([ROWS[0] | {"temp": "Ip"}]).fetch(JANUARY)
+
+
+@pytest.mark.parametrize("time", ["00:01:00", "00:10:01", "00:10:00.000001"])
+def test_off_grid_readings_are_rejected(time: str) -> None:
+    timestamp = f"2026-01-01T{time}Z"
+    with pytest.raises(SourceError, match="off the sampling grid") as error:
+        sending([ROWS[0] | {"fhora": timestamp}]).fetch(JANUARY)
+    assert timestamp in str(error.value)
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_booleans_are_not_measurements(value: bool) -> None:
+    with pytest.raises(SourceError, match=f"vel is not a number: {value}"):
+        sending([ROWS[0] | {"vel": value}]).fetch(JANUARY)

@@ -1,5 +1,6 @@
 """What a client asks for: whether it is valid, and its dates in UTC."""
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -7,6 +8,13 @@ from enum import StrEnum
 
 from weather import config
 from weather.datasets import AEMET_ANTARTIDA
+
+# fromisoformat accepts abbreviated times and normalizes offsets such as +01:60.
+DATETIME_PATTERN = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?"
+    r"(?:Z|[+-]\d{2}:[0-5]\d)?",
+    re.ASCII,
+)
 
 
 class Aggregation(StrEnum):
@@ -72,12 +80,16 @@ def _parse_local(name: str, text: str) -> datetime:
     # A "+" that is not encoded in a URL arrives as a space.
     text = text.replace(" ", "+")
     try:
-        value = datetime.fromisoformat(text)
+        value = (
+            datetime.fromisoformat(text) if DATETIME_PATTERN.fullmatch(text) else None
+        )
     except ValueError:
         value = None
-    # fromisoformat also takes a date alone, or any character instead of the T.
-    if value is None or "T" not in text:
-        raise InvalidQuery(f"{name} must look like 2026-01-31T00:00:00, got {text!r}")
+    if value is None:
+        raise InvalidQuery(
+            f"{name} must look like 2026-01-31T00:00:00, optionally followed by "
+            f"Z or an offset such as +01:00, got {text!r}"
+        )
 
     if value.tzinfo is None:
         value = value.replace(tzinfo=config.LOCAL_TIME_ZONE)

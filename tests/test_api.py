@@ -134,6 +134,9 @@ def test_a_plus_that_is_not_encoded_is_accepted(
     [
         pytest.param({"station": "1234"}, "unknown station '1234'", id="station"),
         pytest.param({"start": "yesterday"}, "start must look like", id="date"),
+        pytest.param(
+            {"end": "2026-01-02T00:00:00+01:60"}, "end must look like", id="offset"
+        ),
         pytest.param({"aggregation": "weekly"}, "'none', 'hourly'", id="aggregation"),
         pytest.param({"fields": "humidity"}, "'temperature'", id="field"),
         pytest.param({"station": []}, "Field required", id="no station"),
@@ -289,11 +292,14 @@ def test_requests_are_logged(
     caplog.set_level("INFO", logger="weather.api")
     save(session, DAY["start"], DAY["end"])
 
-    response = client.get("/observations", params={"station": "89064"} | DAY)
+    response = client.get(
+        "/observations", params={"station": "89064", "api_key": "secret"} | DAY
+    )
     client.get("/health/live")
 
     [record] = [r for r in caplog.records if r.name == "weather.api"]
     line = json.loads(JsonFormatter().format(record))
+    assert "secret" not in str(line)
     assert line["request_id"] == response.headers["X-Request-ID"]
     assert line["parameters"] == {
         "station": ["89064"],

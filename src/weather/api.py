@@ -290,7 +290,12 @@ async def _log_request(
 
 def _parameters(request: Request) -> dict[str, Sequence[str]]:
     query = request.query_params
-    return {name: query.getlist(name) for name in query}
+    # Clients may accidentally include credentials in other parameters.
+    return {
+        name: query.getlist(name)
+        for name in ("station", "start", "end", "aggregation", "fields")
+        if name in query
+    }
 
 
 def main() -> None:

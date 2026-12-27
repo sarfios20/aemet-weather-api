@@ -66,7 +66,7 @@ class AemetAntartida:
             rows = self._get(answer["datos"])
             if not isinstance(rows, list):
                 raise TypeError(f"expected a list of rows, got {rows!r:.100}")
-            observations = [_translate(row, window.station_id) for row in rows]
+            observations = [_translate(row, window) for row in rows]
         except (KeyError, TypeError, ValueError) as error:
             raise SourceError(f"Unexpected AEMET response: {error!r}") from error
 
@@ -157,11 +157,14 @@ def _raise_for_status(status: int, description: str) -> None:
     raise SourceError(message)
 
 
-def _translate(row: Mapping[str, Any], station_id: str) -> Observation:
-    if row["identificacion"] != station_id:
-        raise ValueError(f"asked for {station_id}, got {row['identificacion']}")
+def _translate(row: Mapping[str, Any], window: Window) -> Observation:
+    if row["identificacion"] != window.station_id:
+        raise ValueError(f"asked for {window.station_id}, got {row['identificacion']}")
+    observed_at = datetime.fromisoformat(row["fhora"])
+    if (observed_at - window.start) % AEMET_ANTARTIDA.sample_interval:
+        raise ValueError(f"off the sampling grid: {row['fhora']}")
     return Observation(
-        observed_at=datetime.fromisoformat(row["fhora"]),
+        observed_at=observed_at,
         temperature=_number(row, "temp"),
         pressure=_number(row, "pres"),
         wind_speed=_number(row, "vel"),
@@ -173,6 +176,6 @@ def _number(row: Mapping[str, Any], field: str) -> float | None:
     value = row[field]
     if value == "NaN":  # how AEMET sends a missing value: as text
         return None
-    if not isinstance(value, int | float) or not math.isfinite(value):
+    if type(value) not in (int, float) or not math.isfinite(value):
         raise ValueError(f"{field} is not a number: {value!r} at {row['fhora']}")
     return float(value)
