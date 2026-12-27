@@ -1,4 +1,30 @@
+x-weather: &weather
+  build: .
+  depends_on:
+    postgres:
+      condition: service_healthy
+  environment: &database
+    DATABASE_URL: postgresql://weather:weather@postgres:5432/weather
+
 services:
+  api:
+    <<: *weather
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health/ready', timeout=6)"]
+      interval: 10s
+      timeout: 7s
+      start_interval: 1s
+      start_period: 10s
+
+  sync:
+    <<: *weather
+    command: ["python", "-m", "weather.sync"]
+    environment:
+      <<: *database
+      AEMET_API_KEY: ${AEMET_API_KEY:-}
+
   postgres:
     image: postgres:17-alpine
     environment:

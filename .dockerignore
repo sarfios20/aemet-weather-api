@@ -1,0 +1,9 @@
+*
+!pyproject.toml
+!uv.lock
+!src/
+!src/weather/
+!src/weather/*.py
+!src/weather/sources/
+!src/weather/sources/*.py
+**/__pycache__/

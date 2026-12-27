@@ -204,3 +204,16 @@ def test_only_failed_station_is_retried_in_the_same_cycle(session: SyncSession) 
         assert len(calls) == 3
         assert run_at(now.replace(hour=14, second=0))
         assert calls[3:] == ["89064", "89070"]
+
+
+def test_empty_key_stops_sync_before_connecting(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("AEMET_API_KEY", "")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    with pytest.raises(SystemExit) as exited:
+        main()
+
+    assert exited.value.code == 1
+    assert "Set AEMET_API_KEY" in caplog.text

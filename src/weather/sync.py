@@ -148,12 +148,16 @@ def _fields(window: Window) -> dict[str, Any]:
 
 def main() -> None:
     logs.configure()
+    api_key = os.environ.get("AEMET_API_KEY", "").strip()
+    if not api_key:
+        logger.critical("Set AEMET_API_KEY before running the synchronizer")
+        sys.exit(1)
     try:
         with (
             httpx.Client(timeout=config.HTTP_TIMEOUT_SECONDS) as client,
             store.sync_session(os.environ["DATABASE_URL"]) as session,
         ):
-            source = AemetAntartida(os.environ["AEMET_API_KEY"], client)
+            source = AemetAntartida(api_key, client)
             ok = run_pass(
                 session, source, clock=lambda: datetime.now(UTC), sleep=time.sleep
             )
