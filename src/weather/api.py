@@ -7,7 +7,7 @@ import logging
 import os
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated
@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 
 class Samples(BaseModel):
-    """How many values each mean comes from."""
+    """Number of non-null readings per requested field."""
 
     temperature: int | None = None
     pressure: int | None = None
@@ -53,12 +53,21 @@ class Row(BaseModel):
     coverage: SampleCoverage | None = None
 
 
+class Summary(BaseModel):
+    """Sample counts and coverage over the elapsed part of the requested range."""
+
+    expected_samples: int
+    samples: Samples
+    coverage: SampleCoverage
+
+
 class StationResult(BaseModel):
     """latest_observed_at gives the last non-null time per requested field in the range."""
 
     station_id: str
     station: str
     latest_observed_at: dict[Field, AwareDatetime | None]
+    summary: Summary
     data: list[Row]
 
 
@@ -151,7 +160,21 @@ def _station_result(station: store.StationData) -> StationResult:
             field: _to_local(moment) if moment is not None else None
             for field, moment in station.latest_observed_at.items()
         },
+        summary=Summary(
+            expected_samples=station.expected_samples,
+            samples=Samples(**station.samples),
+            coverage=_coverage(station.samples, station.expected_samples),
+        ),
         data=[_row(point) for point in station.points],
+    )
+
+
+def _coverage(samples: Mapping[Field, int], expected: int) -> SampleCoverage:
+    return SampleCoverage(
+        **{
+            field: round(100 * count / expected, 2) if expected else None
+            for field, count in samples.items()
+        }
     )
 
 
@@ -163,17 +186,13 @@ def _row(point: store.Point) -> Row:
         field: None if value is None else round(value, config.MEAN_DECIMALS)
         for field, value in point.values.items()
     }
-    expected = point.expected_samples
-    coverage = {
-        field: round(100 * count / expected, 2) if expected else None
-        for field, count in point.samples.items()
-    }
+    assert point.expected_samples is not None
     return Row(
         datetime=datetime_,
         **means,
         samples=Samples(**point.samples),
-        expected_samples=expected,
-        coverage=SampleCoverage(**coverage),
+        expected_samples=point.expected_samples,
+        coverage=_coverage(point.samples, point.expected_samples),
     )
 
 

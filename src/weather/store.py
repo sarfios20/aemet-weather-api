@@ -3,7 +3,7 @@
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime
 
 from psycopg import Connection
 from psycopg.rows import class_row, dict_row
@@ -68,6 +68,8 @@ class StationData:
     station_id: str
     latest_observed_at: Mapping[Field, datetime | None]
     points: Sequence[Point]
+    samples: Mapping[Field, int]
+    expected_samples: int
 
 
 def connect(database_url: str) -> Connection:
@@ -272,37 +274,30 @@ def read(
     """
     if query.start >= now:
         return [
-            StationData(station_id, dict.fromkeys(query.fields), [])
+            StationData(
+                station_id,
+                dict.fromkeys(query.fields),
+                [],
+                dict.fromkeys(query.fields, 0),
+                0,
+            )
             for station_id in query.station_ids
         ]
     if query.end > now:
         query = replace(query, end=now)
+    read_station = (
+        _read_measurements if query.aggregation == Aggregation.NONE else _read_means
+    )
     return [
-        _read_station(conn, dataset, station_id, query)
+        read_station(conn, dataset, station_id, query)
         for station_id in query.station_ids
     ]
 
 
-def _read_station(
-    conn: Connection, dataset: Dataset, station_id: str, query: Query
-) -> StationData:
-    if query.aggregation == Aggregation.NONE:
-        points = _read_measurements(conn, dataset, station_id, query)
-        latest = {
-            field: next(
-                (p.starts_at for p in reversed(points) if p.values[field] is not None),
-                None,
-            )
-            for field in query.fields
-        }
-    else:
-        points, latest = _read_means(conn, dataset, station_id, query)
-    return StationData(station_id, latest, points)
-
-
 def _read_measurements(
     conn: Connection, dataset: Dataset, station_id: str, query: Query
-) -> list[Point]:
+) -> StationData:
+    """Count valid readings as we collect the station's measurements in time order."""
     with conn.cursor(row_factory=dict_row) as cursor:
         cursor.execute(
             """
@@ -314,16 +309,29 @@ def _read_measurements(
             """,
             (dataset.provider, dataset.name, station_id, query.start, query.end),
         )
-        return [
-            Point(row["observed_at"], {f: row[f] for f in query.fields}, samples=None)
-            for row in cursor
-        ]
+        points = []
+        latest: dict[Field, datetime | None] = dict.fromkeys(query.fields)
+        samples = dict.fromkeys(query.fields, 0)
+        for row in cursor:
+            values = {f: row[f] for f in query.fields}
+            for field, value in values.items():
+                if value is not None:
+                    latest[field] = row["observed_at"]
+                    samples[field] += 1
+            points.append(Point(row["observed_at"], values, samples=None))
+
+    # Round both UTC endpoints up to the sampling grid, as in _read_means.
+    interval = dataset.sample_interval
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    start = query.start + (epoch - query.start) % interval
+    end = query.end + (epoch - query.end) % interval
+    return StationData(station_id, latest, points, samples, (end - start) // interval)
 
 
 def _read_means(
     conn: Connection, dataset: Dataset, station_id: str, query: Query
-) -> tuple[list[Point], Mapping[Field, datetime | None]]:
-    """Return Madrid buckets and the last non-null observation time per field."""
+) -> StationData:
+    """Return Madrid buckets, total sample counts and the last valid time per field."""
     unit, step = BUCKETS[query.aggregation]
     with conn.cursor(row_factory=dict_row) as cursor:
         # The time zone is explicit in every function that cuts or adds time, so
@@ -390,9 +398,13 @@ def _read_means(
             },
         )
         points = []
+        samples = dict.fromkeys(query.fields, 0)
+        expected = 0
         latest: dict[Field, datetime | None] = dict.fromkeys(query.fields)
         for row in cursor:
+            expected += row["expected_samples"]
             for field in query.fields:
+                samples[field] += row[f"{field}_samples"]
                 if row[f"latest_{field}"] is not None:
                     latest[field] = row[f"latest_{field}"]
             points.append(
@@ -403,4 +415,4 @@ def _read_means(
                     samples={f: row[f"{f}_samples"] for f in query.fields},
                 )
             )
-        return points, latest
+        return StationData(station_id, latest, points, samples, expected)

@@ -52,6 +52,11 @@ def test_the_example_of_the_challenge(client: TestClient, session: SyncSession) 
                     "temperature": "2026-10-25T02:50:00+01:00",
                     "wind_speed": None,
                 },
+                "summary": {
+                    "expected_samples": 12,
+                    "samples": {"temperature": 12, "wind_speed": 0},
+                    "coverage": {"temperature": 100.0, "wind_speed": 0.0},
+                },
                 "data": [
                     {
                         "datetime": "2026-10-25T02:00:00+02:00",
@@ -147,6 +152,8 @@ def test_a_station_without_measurements_keeps_its_own_result(
         "pressure": None,
         "wind_speed": None,
     }
+    assert first["summary"]["coverage"]["temperature"] == 100
+    assert second["summary"]["coverage"]["temperature"] == 0
     assert first["data"][0]["coverage"]["temperature"] == 100
     assert second["data"][0]["coverage"]["temperature"] == 0
     assert second["station"] == "GdC Estacion meteorologica"
@@ -165,6 +172,11 @@ def test_empty_results_are_independent_of_sync_history(
     assert response.status_code == 200
     [station] = response.json()["results"]
     assert station["latest_observed_at"] == {"temperature": None}
+    assert station["summary"] == {
+        "expected_samples": 144,
+        "samples": {"temperature": 0},
+        "coverage": {"temperature": 0},
+    }
     if aggregation == "none":
         assert station["data"] == []
     else:
@@ -216,6 +228,7 @@ def test_requesting_the_current_year_returns_elapsed_measurements(
     assert response.status_code == 200
     [station] = response.json()["results"]
     assert len(station["data"]) == 144
+    assert station["summary"]["expected_samples"] == 144
 
 
 def test_the_future_is_empty_but_not_an_error(client: TestClient) -> None:
@@ -389,3 +402,27 @@ def test_coverage_is_null_between_sampling_times(
     [row] = response.json()["results"][0]["data"]
     assert row["expected_samples"] == 0
     assert row["coverage"] == {"temperature": None}
+    assert response.json()["results"][0]["summary"]["coverage"] == {"temperature": None}
+
+
+@pytest.mark.parametrize("aggregation", ["none", "hourly", "daily", "monthly"])
+def test_summary_counts_readings_across_unequal_intervals(
+    client: TestClient, session: SyncSession, aggregation: str
+) -> None:
+    save(session, "2026-01-01T00:50:00", "2026-01-01T01:00:00", lambda _: 0.0)
+    response = client.get(
+        "/observations",
+        params={
+            "station": "89064",
+            "start": "2026-01-01T00:43:00",
+            "end": "2026-01-01T01:59:00",
+            "fields": ["temperature", "wind_speed"],
+            "aggregation": aggregation,
+        },
+    )
+    [station] = response.json()["results"]
+    assert station["summary"] == {
+        "expected_samples": 7,
+        "samples": {"temperature": 1, "wind_speed": 0},
+        "coverage": {"temperature": 14.29, "wind_speed": 0.0},
+    }
