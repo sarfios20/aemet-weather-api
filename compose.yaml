@@ -7,6 +7,14 @@ x-weather: &weather
     DATABASE_URL: postgresql://weather:weather@postgres:5432/weather
 
 services:
+  frontend:
+    build: ./frontend
+    ports:
+      - "127.0.0.1:3000:80"
+    depends_on:
+      api:
+        condition: service_healthy
+
   api:
     <<: *weather
     ports:

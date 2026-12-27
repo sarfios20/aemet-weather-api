@@ -1,0 +1,20 @@
+{
+  "name": "austral",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "dev": "vite",
+    "format": "prettier --write src index.html"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "6.0.1",
+    "echarts": "6.1.0",
+    "lucide": "1.96.0"
+  },
+  "devDependencies": {
+    "prettier": "3.10.3",
+    "typescript": "5.9.3",
+    "vite": "7.3.8"
+  }
+}

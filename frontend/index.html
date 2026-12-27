@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Austral | Antarctic weather</title>
+    <link rel="icon" href="/mark.svg" />
+  </head>
+  <body>
+    <header>
+      <nav>
+        <img src="/mark.svg" alt="" width="37" /><strong>Austral</strong>
+        <a id="docs" target="_blank" rel="noopener"
+          >API docs <i data-lucide="arrow-up-right"></i
+        ></a>
+        <button id="download" class="primary" disabled>
+          <i data-lucide="download"></i>Export CSV
+        </button>
+      </nav>
+    </header>
+    <main>
+      <section class="hero">
+        <div><i data-lucide="map-pin"></i> South Shetland Islands</div>
+        <h1>Antarctic weather</h1>
+        <p>Compare historical observations from two AEMET stations.</p>
+      </section>
+      <div class="filters">
+        <div id="metrics" class="switch" role="group" aria-label="Measurement">
+          <button value="wind_speed" aria-pressed="true">
+            <i data-lucide="wind"></i>Wind speed
+          </button>
+          <button value="temperature" aria-pressed="false">
+            <i data-lucide="thermometer"></i>Temperature
+          </button>
+          <button value="pressure" aria-pressed="false">
+            <i data-lucide="gauge"></i>Pressure
+          </button>
+        </div>
+        <div class="range">
+          <button id="dates" popovertarget="calendar">
+            <i data-lucide="calendar-days"></i><span></span
+            ><i data-lucide="chevron-down"></i>
+          </button>
+          <form id="calendar" popover>
+            <label
+              >From<input type="date" name="start" min="2024-01-01" required
+            /></label>
+            <label
+              >Through<input
+                type="date"
+                name="through"
+                min="2024-01-01"
+                required
+            /></label>
+            <p>Both dates included · Europe/Madrid</p>
+            <button class="primary">Apply dates</button>
+          </form>
+        </div>
+        <label class="interval"
+          ><i data-lucide="layers"></i>
+          <select id="interval" aria-label="Aggregation">
+            <option value="none">10 min</option>
+            <option value="hourly">Hourly</option>
+            <option value="daily" selected>Daily</option>
+            <option value="monthly">Monthly</option></select
+          ><i data-lucide="chevron-down"></i
+        ></label>
+      </div>
+      <section class="panel">
+        <div class="heading">
+          <h2></h2>
+          <div class="switch" id="views" role="group" aria-label="View">
+            <button value="chart" aria-pressed="true">
+              <i data-lucide="chart-line"></i>Chart
+            </button>
+            <button value="table" aria-pressed="false">
+              <i data-lucide="table-2"></i>Table
+            </button>
+          </div>
+        </div>
+        <div id="legend"></div>
+        <div id="status" role="status">
+          <span></span><button hidden>Retry</button>
+        </div>
+        <div id="plot" hidden></div>
+        <div id="rows" hidden>
+          <table>
+            <thead></thead>
+            <tbody></tbody>
+          </table>
+          <div class="pagination">
+            <button>Previous</button><span></span><button>Next</button>
+          </div>
+        </div>
+      </section>
+      <div id="summary"></div>
+      <footer>
+        Source
+        <a href="https://opendata.aemet.es/centrodedescargas/inicio"
+          >AEMET OpenData <i data-lucide="arrow-up-right"></i></a
+        ><span>Time zone · Europe/Madrid</span>
+      </footer>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
