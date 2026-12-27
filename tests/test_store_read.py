@@ -192,36 +192,6 @@ def test_each_station_has_its_own_data(
     assert (first.station_id, set(temperatures(first))) == ("89064", {1.0})
 
 
-def test_what_was_never_downloaded_is_reported(
-    conn: Connection, session: store.SyncSession
-) -> None:
-    save(session, "2026-02-01T00:00:00", "2026-03-01T00:00:00")
-    save(session, "2026-04-01T00:00:00", "2026-05-01T00:00:00")
-
-    asked = query("2026-01-15T00:00:00", "2026-06-01T00:00:00", "monthly")
-    data = read(conn, asked, now=madrid("2026-05-10T00:00:00").astimezone(UTC))
-
-    assert data.not_loaded == [
-        store.Period(madrid("2026-01-15T00:00:00"), madrid("2026-02-01T00:00:00")),
-        store.Period(madrid("2026-03-01T00:00:00"), madrid("2026-04-01T00:00:00")),
-        # Until now: the future is not something we forgot to download.
-        store.Period(madrid("2026-05-01T00:00:00"), madrid("2026-05-10T00:00:00")),
-    ]
-
-
-def test_an_empty_month_already_downloaded_is_not_reported(
-    conn: Connection, session: store.SyncSession
-) -> None:
-    month = ("2026-06-01T00:00:00", "2026-07-01T00:00:00")
-    save(session, *month)
-    conn.execute("DELETE FROM observations")
-
-    data = read(conn, query(*month, "monthly"))
-
-    assert data.not_loaded == []
-    assert temperatures(data) == [None]
-
-
 @pytest.mark.parametrize(
     ("start", "end", "expected"),
     [

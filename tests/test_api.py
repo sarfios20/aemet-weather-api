@@ -44,7 +44,6 @@ def test_the_example_of_the_challenge(client: TestClient, session: SyncSession) 
     assert response.status_code == 200
     assert response.json() == {
         "aggregation": "hourly",
-        "partial": False,
         "results": [
             {
                 "station_id": "89064",
@@ -68,7 +67,6 @@ def test_the_example_of_the_challenge(client: TestClient, session: SyncSession) 
                         "coverage": {"temperature": 100.0, "wind_speed": 0.0},
                     },
                 ],
-                "not_loaded": [],
             }
         ],
     }
@@ -124,7 +122,7 @@ def test_bad_parameters_are_explained(
     assert message in response.json()["detail"][0]["msg"]
 
 
-def test_a_station_that_is_not_loaded_is_reported(
+def test_a_station_without_measurements_keeps_its_own_result(
     client: TestClient, session: SyncSession
 ) -> None:
     save(session, DAY["start"], DAY["end"])
@@ -135,38 +133,58 @@ def test_a_station_that_is_not_loaded_is_reported(
     )
 
     assert response.status_code == 200
-    assert response.json()["partial"] is True
-    loaded, not_loaded = response.json()["results"]
-    assert loaded["not_loaded"] == []
-    assert loaded["latest_observed_at"] == "2026-01-01T23:50:00+01:00"
-    assert not_loaded["latest_observed_at"] is None
-    assert loaded["data"][0]["coverage"]["temperature"] == 100
-    assert not_loaded["data"][0]["coverage"]["temperature"] == 0
-    assert not_loaded["station"] == "GdC Estacion meteorologica"
-    assert not_loaded["not_loaded"] == [
-        {"start": "2026-01-01T00:00:00+01:00", "end": "2026-01-02T00:00:00+01:00"}
-    ]
+    first, second = response.json()["results"]
+    assert first["latest_observed_at"] == "2026-01-01T23:50:00+01:00"
+    assert second["latest_observed_at"] is None
+    assert first["data"][0]["coverage"]["temperature"] == 100
+    assert second["data"][0]["coverage"]["temperature"] == 0
+    assert second["station"] == "GdC Estacion meteorologica"
 
 
-@pytest.mark.parametrize(
-    "asked",
-    [
-        pytest.param(DAY, id="past"),
-        pytest.param(DAY | {"end": "2027-01-20T00:00:00"}, id="until after now"),
-    ],
-)
-def test_nothing_loaded_asks_to_try_later(
-    client: TestClient, asked: dict[str, str]
+@pytest.mark.parametrize("aggregation", ["none", "daily"])
+def test_empty_results_are_independent_of_sync_history(
+    client: TestClient, conn: Connection, session: SyncSession, aggregation: str
 ) -> None:
+    params = DAY | {
+        "station": "89064",
+        "aggregation": aggregation,
+        "fields": "temperature",
+    }
+    response = client.get("/observations", params=params)
+    assert response.status_code == 200
+    [station] = response.json()["results"]
+    assert station["latest_observed_at"] is None
+    if aggregation == "none":
+        assert station["data"] == []
+    else:
+        [row] = station["data"]
+        assert row["temperature"] is None
+        assert row["samples"] == {"temperature": 0}
+        assert row["expected_samples"] == 144
+        assert row["coverage"] == {"temperature": 0}
+
+    save(session, DAY["start"], DAY["end"])
+    conn.execute("DELETE FROM observations")
+    assert client.get("/observations", params=params).json() == response.json()
+    conn.execute("DROP TABLE coverage")
+    assert client.get("/observations", params=params).json() == response.json()
+
+
+def test_last_observation_is_independent_of_field_availability(
+    client: TestClient, session: SyncSession
+) -> None:
+    save(session, DAY["start"], DAY["end"])
     response = client.get(
-        "/observations", params={"station": "89064", "aggregation": "daily"} | asked
+        "/observations",
+        params=DAY
+        | {"station": "89064", "aggregation": "daily", "fields": "wind_speed"},
     )
+    [station] = response.json()["results"]
+    assert station["latest_observed_at"] == "2026-01-01T23:50:00+01:00"
+    assert station["data"][0]["coverage"] == {"wind_speed": 0}
 
-    assert response.status_code == 503
-    assert response.headers["Retry-After"] == "60"
 
-
-def test_requesting_the_current_year_does_not_mark_the_future_as_pending(
+def test_requesting_the_current_year_returns_elapsed_measurements(
     session: SyncSession, database_url: str
 ) -> None:
     save(session, DAY["start"], DAY["end"])
@@ -182,10 +200,7 @@ def test_requesting_the_current_year_does_not_mark_the_future_as_pending(
         )
 
     assert response.status_code == 200
-    body = response.json()
-    assert body["partial"] is False
-    [station] = body["results"]
-    assert station["not_loaded"] == []
+    [station] = response.json()["results"]
     assert len(station["data"]) == 144
 
 
@@ -209,6 +224,7 @@ def test_without_postgres_it_is_alive_but_not_ready(
         response = client.get("/observations", params={"station": "89064"} | DAY)
 
     assert response.status_code == 503
+    assert response.headers["Retry-After"] == "60"
     assert "secret" not in response.text
 
 
@@ -243,7 +259,7 @@ def test_requests_are_logged(
         "start": [DAY["start"]],
         "end": [DAY["end"]],
     }
-    assert (line["status"], line["rows"], line["not_loaded"]) == (200, 144, False)
+    assert (line["status"], line["rows"]) == (200, 144)
 
 
 def test_an_unexpected_error_is_logged_and_hidden(
@@ -297,7 +313,6 @@ def test_future_start_inside_the_current_month_returns_no_buckets(
         },
     )
     assert response.status_code == 200
-    assert response.json()["partial"] is False
     assert response.json()["results"][0]["data"] == []
 
 
@@ -323,7 +338,6 @@ def test_current_year_includes_the_open_month_and_keeps_empty_past_months(
     assert rows[1]["temperature"] is None
     assert rows[-1]["datetime"] == "2026-09-01T00:00:00+02:00"
     assert rows[-1]["expected_samples"] == 15 * 24 * 6
-    assert station["not_loaded"][-1]["end"] == "2026-09-16T00:00:00+02:00"
 
 
 def test_empty_days_after_the_last_observation_preserve_its_time(

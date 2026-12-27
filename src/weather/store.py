@@ -1,6 +1,6 @@
 """All the queries to Postgres."""
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -64,19 +64,10 @@ class Point:
 
 
 @dataclass(frozen=True)
-class Period:
-    """`start` is included and `end` is not. Both are in UTC."""
-
-    start: datetime
-    end: datetime
-
-
-@dataclass(frozen=True)
 class StationData:
     station_id: str
     latest_observed_at: datetime | None
     points: Sequence[Point]
-    not_loaded: Sequence[Period]  # parts of the range never downloaded
 
 
 def connect(database_url: str) -> Connection:
@@ -277,12 +268,10 @@ def read(
 ) -> list[StationData]:
     """Return what a query asks for, station by station and in its order.
 
-    Only the elapsed part of the range contributes points or gaps. `now` is UTC.
+    Only the elapsed part of the range contributes points. `now` is UTC.
     """
     if query.start >= now:
-        return [
-            StationData(station_id, None, [], []) for station_id in query.station_ids
-        ]
+        return [StationData(station_id, None, []) for station_id in query.station_ids]
     if query.end > now:
         query = replace(query, end=now)
     return [
@@ -294,46 +283,12 @@ def read(
 def _read_station(
     conn: Connection, dataset: Dataset, station_id: str, query: Query
 ) -> StationData:
-    # Coverage goes first. If a window is saved between the two reads, the answer
-    # says that data it already has is not loaded, never the opposite.
-    not_loaded = _read_not_loaded(conn, dataset, station_id, query)
     if query.aggregation == Aggregation.NONE:
         points = _read_measurements(conn, dataset, station_id, query)
         latest = points[-1].starts_at if points else None
     else:
         points, latest = _read_means(conn, dataset, station_id, query)
-    return StationData(station_id, latest, points, not_loaded)
-
-
-def _read_not_loaded(
-    conn: Connection, dataset: Dataset, station_id: str, query: Query
-) -> list[Period]:
-    windows = conn.execute(
-        """
-        SELECT window_start, window_end
-        FROM coverage
-        WHERE provider = %s AND dataset = %s AND station_id = %s
-          AND window_end > %s AND window_start < %s
-        ORDER BY window_start
-        """,
-        (dataset.provider, dataset.name, station_id, query.start, query.end),
-    )
-    return _gaps(windows, query.start, query.end)
-
-
-def _gaps(
-    windows: Iterable[tuple[datetime, datetime]], start: datetime, end: datetime
-) -> list[Period]:
-    """Return the parts of a range that no window covers. They must be sorted."""
-    gaps = []
-    covered_until = start
-    for window_start, window_end in windows:
-        if window_start > covered_until:
-            gaps.append(Period(covered_until, window_start))
-        covered_until = window_end
-    if covered_until < end:
-        gaps.append(Period(covered_until, end))
-    return gaps
+    return StationData(station_id, latest, points)
 
 
 def _read_measurements(

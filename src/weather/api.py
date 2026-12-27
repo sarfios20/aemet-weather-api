@@ -53,28 +53,17 @@ class Row(BaseModel):
     coverage: SampleCoverage | None = None
 
 
-class NotLoaded(BaseModel):
-    """A period we have not downloaded yet. `end` is not included."""
-
-    start: AwareDatetime
-    end: AwareDatetime
-
-
 class StationResult(BaseModel):
-    """latest_observed_at is the last observation in the requested range."""
+    """latest_observed_at is the last row in the range, even if its values are null."""
 
     station_id: str
     station: str
     latest_observed_at: AwareDatetime | None
     data: list[Row]
-    not_loaded: list[NotLoaded]
 
 
 class Observations(BaseModel):
-    """partial is true if any station has a period in not_loaded."""
-
     aggregation: Aggregation
-    partial: bool
     results: list[StationResult]
 
 
@@ -101,7 +90,7 @@ def create_app(
         "/observations",
         # Leaves out the fields that were not requested, but not the null ones.
         response_model_exclude_unset=True,
-        responses={503: {"description": "None of the range is loaded yet"}},
+        responses={503: {"description": "PostgreSQL is unavailable"}},
     )
     def observations(
         request: Request,
@@ -134,17 +123,9 @@ def create_app(
         with pool.connection() as conn:
             stations = store.read(conn, AEMET_ANTARTIDA, query, now)
 
-        partial = any(s.not_loaded for s in stations)
-        request.state.log = {
-            "rows": sum(len(s.points) for s in stations),
-            "not_loaded": partial,
-        }
-        whole_range = [store.Period(query.start, min(query.end, now))]
-        if all(s.not_loaded == whole_range for s in stations):
-            return _unavailable("This range is not loaded yet. Try again later.")
+        request.state.log = {"rows": sum(len(s.points) for s in stations)}
         return Observations(
             aggregation=aggregation,
-            partial=partial,
             results=[_station_result(s) for s in stations],
         )
 
@@ -169,10 +150,6 @@ def _station_result(station: store.StationData) -> StationResult:
         station=AEMET_ANTARTIDA.stations[station.station_id],
         latest_observed_at=_to_local(latest) if latest is not None else None,
         data=[_row(point) for point in station.points],
-        not_loaded=[
-            NotLoaded(start=_to_local(p.start), end=_to_local(p.end))
-            for p in station.not_loaded
-        ],
     )
 
 
@@ -202,14 +179,6 @@ def _to_local(moment: datetime) -> datetime:
     return moment.astimezone(config.LOCAL_TIME_ZONE)
 
 
-def _unavailable(message: str) -> JSONResponse:
-    return JSONResponse(
-        {"detail": message},
-        status_code=503,
-        headers={"Retry-After": str(config.RETRY_AFTER_SECONDS)},
-    )
-
-
 def _invalid_query(_: Request, error: InvalidQuery) -> JSONResponse:
     # The same shape as the errors that FastAPI finds by itself.
     detail = [{"type": "invalid_query", "loc": ["query"], "msg": str(error)}]
@@ -218,7 +187,11 @@ def _invalid_query(_: Request, error: InvalidQuery) -> JSONResponse:
 
 def _database_unavailable(_: Request, error: psycopg.OperationalError) -> JSONResponse:
     logger.error("database unavailable", extra={"data": {"error": str(error)}})
-    return _unavailable("The database is not available. Try again later.")
+    return JSONResponse(
+        {"detail": "The database is not available. Try again later."},
+        status_code=503,
+        headers={"Retry-After": str(config.RETRY_AFTER_SECONDS)},
+    )
 
 
 async def _log_request(

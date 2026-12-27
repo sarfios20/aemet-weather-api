@@ -42,6 +42,5 @@ MEAN_DECIMALS = 2  # the source gives one
 MAX_DATABASE_CONNECTIONS = 10
 DATABASE_TIMEOUT_SECONDS = 5
 
-# What we tell clients to wait when we cannot answer. The first load of the
-# history takes about five minutes.
+# How long clients should wait before retrying when Postgres is unavailable.
 RETRY_AFTER_SECONDS = 60
