@@ -6,7 +6,7 @@ The project includes a FastAPI service, a PostgreSQL database, a synchronizer an
 
 ## Run locally
 
-You need Docker Compose and an AEMET OpenData API key.
+You need Docker Compose and an [AEMET OpenData API key](https://opendata.aemet.es/centrodedescargas/inicio). Register for the key with a personal email address, because AEMET has blocked corporate ones.
 
 1. Copy `.env.example` to `.env` with `cp -n .env.example .env`.
 2. Set `AEMET_API_KEY` in `.env`.
@@ -18,9 +18,11 @@ The first download starts with January 2026 for both stations, the month shown i
 
 On my machine, the first chart appeared after about 22 seconds with Docker's build cache available. Downloading the full history took about five minutes. Both depend on AEMET's response times.
 
-Follow the download with `docker compose logs -f sync`. A successful synchronizer exits with code 0. The API and frontend keep running.
+Follow the download with `docker compose logs -f sync`. A successful pass ends with `pass finished` and `"ok": true`. If the key is missing or wrong, correct `.env` and run `docker compose up -d sync`.
 
 `docker compose down` stops the services and preserves the database.
+
+The latest reading AEMET had when I checked on 21 December 2026 was from 13 March 2026. Its metadata describes this dataset as updated yearly, so more recent ranges have no values.
 
 ## Query the API
 
@@ -36,9 +38,9 @@ Follow the download with `docker compose logs -f sync`. A successful synchronize
 | `start` | Inclusive ISO 8601 datetime. |
 | `end` | Exclusive ISO 8601 datetime. |
 | `aggregation` | `none` (default), `hourly`, `daily` or `monthly`. |
-| `fields` | Repeat to select temperature (°C), pressure (hPa) or wind speed (m/s). Omit to receive all three. |
+| `fields` | Repeat to select `temperature` (°C), `pressure` (hPa) or `wind_speed` (m/s). Omit to receive all three. |
 
-Dates without an offset use Europe/Madrid. Explicit offsets are honoured. Encode `+` as `%2B` in URLs.
+Datetimes look like `2026-01-31T00:00:00` and start in January 2024. Without an offset they use Europe/Madrid. Explicit offsets are honoured, and required for a local time that a clock change repeats or skips. Encode `+` as `%2B` in URLs.
 
 All output timestamps include the Madrid offset. Aggregations follow Madrid calendar boundaries. The repeated hour in October appears twice, with different offsets. Future intervals are omitted.
 
@@ -62,11 +64,34 @@ Client requests read PostgreSQL. Only the synchronizer contacts AEMET, so repeat
 
 The synchronizer downloads one station and month at a time. Each download is saved in a transaction. A PostgreSQL advisory lock prevents overlapping runs.
 
-Run `docker compose run --rm sync` to check for updates.
+Each run makes one pass and exits. Docker Compose runs one at start-up and, after each pass, waits until the next even hour in UTC. To retry pending downloads without waiting, run `docker compose exec sync python -m weather.sync`.
 
-For regular updates, schedule that command every two hours in UTC. The current month is checked every two hours and the previous month every twelve. Older months are revisited less frequently to pick up corrections.
+The synchronizer retries temporary failures, pauses on rate limits and logs each committed window. Whatever still fails is left for the next pass.
 
-The synchronizer retries temporary failures, pauses on rate limits and logs each committed window. Detecting missed scheduled runs is left to external monitoring.
+[The architecture notes](docs/architecture.md) explain the design and the options I rejected.
+
+## Deployment
+
+I have only run the project with Docker Compose. On Azure I would use:
+
+| Component | Service |
+|---|---|
+| API | Container Apps, with several replicas |
+| Synchronizer | Container Apps scheduled job, `0 */2 * * *` in UTC |
+| Database | Azure Database for PostgreSQL |
+| Frontend | Container Apps, after changing the resolver and API address in `nginx.conf` |
+| Logs | Azure Monitor |
+
+The API and the synchronizer share an image and only the command changes. The scheduled job replaces the loop in `compose.yaml`, with no changes to the Python code.
+
+## Not implemented
+
+- Authentication and a request limit per client. Both are needed before exposing the API outside a private network.
+- Alerts. The first two would be for repeated 5xx responses and for two cycles without a successful pass.
+- Pagination. A raw query over the full history returns every row in one response.
+- Station names read from `nombre`. They are fixed in `datasets.py` with the values AEMET sends today.
+- Schema migrations. `schema.sql` only runs on an empty database.
+- Continuous integration and frontend tests.
 
 ## Development
 
@@ -76,4 +101,4 @@ With uv installed, start PostgreSQL using `docker compose up -d --wait postgres`
 
 The tests recreate a dedicated `weather_test` database and simulate AEMET responses. They require no API key.
 
-For frontend development, start the API with `docker compose up -d --wait api`. From `frontend/`, run `npm ci` and `npm run dev`. Run `npm run build` to check types and build the frontend.
+For frontend development, start the API and load the data with `docker compose up -d --wait api sync`. With Node.js 24, from `frontend/`, run `npm ci` and `npm run dev`. Run `npm run build` to check types and build the frontend.
