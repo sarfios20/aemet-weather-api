@@ -28,7 +28,18 @@ services:
 
   sync:
     <<: *weather
-    command: ["python", "-m", "weather.sync"]
+    # One pass at start-up. After each pass, wait for the next even hour UTC.
+    # In production a scheduled job would run `python -m weather.sync`.
+    command:
+      - sh
+      - -c
+      - |
+        : "$${AEMET_API_KEY:?Set AEMET_API_KEY in .env}"
+        while true; do
+          python -m weather.sync
+          sleep $$((7200 - $$(date +%s) % 7200))
+        done
+    init: true  # so that the loop stops at once on `docker compose down`
     environment:
       <<: *database
       AEMET_API_KEY: ${AEMET_API_KEY:-}
