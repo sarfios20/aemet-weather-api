@@ -59,8 +59,8 @@ def parse_query(
     returned. Raises InvalidQuery.
     """
     for station_id in station_ids:
-        if station_id not in AEMET_ANTARTIDA.stations:
-            available = ", ".join(AEMET_ANTARTIDA.stations)
+        if station_id not in AEMET_ANTARTIDA.station_ids:
+            available = ", ".join(AEMET_ANTARTIDA.station_ids)
             raise InvalidQuery(f"unknown station {station_id!r}, use: {available}")
 
     local_start = _parse_local("start", start)

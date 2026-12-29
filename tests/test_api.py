@@ -35,6 +35,21 @@ def test_every_listed_station_can_be_queried_without_measurements(
     ] == stations
 
 
+def test_station_names_are_the_latest_ones_aemet_sent(
+    client: TestClient, session: SyncSession
+) -> None:
+    # Months are downloaded from the most recent to the oldest.
+    save(session, "2026-02-01T00:00:00", "2026-02-01T01:00:00", name="New name")
+    save(session, "2026-01-01T00:00:00", "2026-01-01T01:00:00", name="Old name")
+
+    assert client.get("/stations").json() == [
+        {"station_id": "89064", "station": "New name"},
+        {"station_id": "89070", "station": None},
+    ]
+    response = client.get("/observations", params=DAY | {"station": ["89070", "89064"]})
+    assert [r["station"] for r in response.json()["results"]] == [None, "New name"]
+
+
 def test_the_example_of_the_challenge(client: TestClient, session: SyncSession) -> None:
     # The mean of 0, 1, 1, 1, 1, 1 is 5/6.
     save(
@@ -173,7 +188,7 @@ def test_a_station_without_measurements_keeps_its_own_result(
     assert second["summary"]["coverage"]["temperature"] == 0
     assert first["data"][0]["coverage"]["temperature"] == 100
     assert second["data"][0]["coverage"]["temperature"] == 0
-    assert second["station"] == "GdC Estacion meteorologica"
+    assert (second["station_id"], second["station"]) == ("89070", None)
 
 
 @pytest.mark.parametrize("aggregation", ["none", "daily"])

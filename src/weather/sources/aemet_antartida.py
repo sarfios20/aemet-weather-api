@@ -98,7 +98,7 @@ def _windows_until(now: datetime) -> Iterator[Window]:
     start = local_now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     end = _next_month(start)
     while start >= AEMET_ANTARTIDA_FIRST_MONTH:
-        for station_id in AEMET_ANTARTIDA.stations:
+        for station_id in AEMET_ANTARTIDA.station_ids:
             yield Window(
                 AEMET_ANTARTIDA.provider,
                 AEMET_ANTARTIDA.name,

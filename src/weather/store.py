@@ -265,6 +265,34 @@ def _write_coverage(conn: Connection, coverage: Coverage) -> None:
     )
 
 
+def station_names(conn: Connection, dataset: Dataset) -> dict[str, str | None]:
+    """Return the name of every station in its latest stored row, by identifier.
+
+    It is None until the station has a row.
+    """
+    rows = conn.execute(
+        """
+        SELECT station_id, (
+            SELECT raw ->> %(name_field)s
+            FROM observations
+            WHERE provider = %(provider)s AND dataset = %(dataset)s
+              AND observations.station_id = station.station_id
+            ORDER BY observed_at DESC
+            LIMIT 1
+        )
+        FROM unnest(%(station_ids)s::text[]) WITH ORDINALITY AS station (station_id, position)
+        ORDER BY position
+        """,
+        {
+            "name_field": dataset.station_name_field,
+            "provider": dataset.provider,
+            "dataset": dataset.name,
+            "station_ids": list(dataset.station_ids),
+        },
+    )
+    return dict(rows.fetchall())
+
+
 def read(
     conn: Connection, dataset: Dataset, query: Query, now: datetime
 ) -> list[StationData]:

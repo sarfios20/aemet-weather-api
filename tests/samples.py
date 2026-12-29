@@ -23,10 +23,12 @@ def save(
     temperature: Callable[[int], float | None] = lambda i: 1.0,
     *,
     station_id: str = STATION,
+    name: str = "JCI Estacion meteorologica",
 ) -> None:
     """Save a window with a row every 10 minutes, between two Madrid times.
 
     `temperature` receives the number of the row, starting from 0.
+    `name` is what AEMET calls the station in every row.
     """
     window = Window(
         AEMET_ANTARTIDA.provider,
@@ -38,7 +40,11 @@ def save(
     rows = (window.end - window.start) // timedelta(minutes=10)
     observations = [
         Observation(
-            window.start + timedelta(minutes=10 * i), temperature(i), 990.0, None, {}
+            window.start + timedelta(minutes=10 * i),
+            temperature(i),
+            990.0,
+            None,
+            {"nombre": name},
         )
         for i in range(rows)
     ]

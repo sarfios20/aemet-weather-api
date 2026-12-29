@@ -26,9 +26,14 @@ from weather.query import Aggregation, Field, InvalidQuery, parse_query
 logger = logging.getLogger(__name__)
 
 
+STATION_NAME = ModelField(
+    description="Name in the latest AEMET reading. Null until there is one."
+)
+
+
 class Station(BaseModel):
     station_id: str
-    station: str
+    station: str | None = STATION_NAME
 
 
 class Samples(BaseModel):
@@ -73,7 +78,7 @@ class StationResult(BaseModel):
     """latest_observed_at gives the last non-null time per requested field in the range."""
 
     station_id: str
-    station: str
+    station: str | None = STATION_NAME
     latest_observed_at: dict[Field, AwareDatetime | None]
     summary: Summary
     data: list[Row]
@@ -103,12 +108,18 @@ def create_app(
     app.add_exception_handler(InvalidQuery, _invalid_query)
     app.add_exception_handler(psycopg.OperationalError, _database_unavailable)
 
-    @app.get("/stations", summary="List available stations")
+    @app.get(
+        "/stations",
+        summary="List available stations",
+        responses={503: {"description": "PostgreSQL is unavailable"}},
+    )
     def stations() -> list[Station]:
         """Use each station_id as a station parameter in GET /observations."""
+        with pool.connection() as conn:
+            names = store.station_names(conn, AEMET_ANTARTIDA)
         return [
             Station(station_id=station_id, station=name)
-            for station_id, name in AEMET_ANTARTIDA.stations.items()
+            for station_id, name in names.items()
         ]
 
     @app.get(
@@ -179,12 +190,13 @@ def create_app(
         )
         now = clock()
         with pool.connection() as conn:
+            names = store.station_names(conn, AEMET_ANTARTIDA)
             stations = store.read(conn, AEMET_ANTARTIDA, query, now)
 
         request.state.log = {"rows": sum(len(s.points) for s in stations)}
         return Observations(
             aggregation=aggregation,
-            results=[_station_result(s) for s in stations],
+            results=[_station_result(s, names[s.station_id]) for s in stations],
         )
 
     # Not in a thread, as the others: it must answer even if they are all waiting
@@ -201,10 +213,10 @@ def create_app(
     return app
 
 
-def _station_result(station: store.StationData) -> StationResult:
+def _station_result(station: store.StationData, name: str | None) -> StationResult:
     return StationResult(
         station_id=station.station_id,
-        station=AEMET_ANTARTIDA.stations[station.station_id],
+        station=name,
         latest_observed_at={
             field: _to_local(moment) if moment is not None else None
             for field, moment in station.latest_observed_at.items()
