@@ -134,6 +134,7 @@ The API builds each response in memory. Before loading more years I would pagina
 
 ## Possible improvements
 
+- More data sources. The synchronizer only needs two functions from a source, and the tables already store the provider and dataset. The API would need a parameter to choose the dataset.
 - Schema migrations. `schema.sql` only runs on an empty database.
 - Frontend tests. The build only checks types.
 
