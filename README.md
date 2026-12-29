@@ -14,7 +14,7 @@ You need Docker Compose and an [AEMET OpenData API key](https://opendata.aemet.e
 
 Open the [weather explorer](http://localhost:3000) or the [interactive API documentation](http://localhost:8000/docs).
 
-The first download starts with January 2026 for both stations, the month shown in the explorer. The remaining history loads in the background, back to January 2024.
+The first download starts with January 2026 for both stations, the month shown in the explorer. The remaining history loads in the background, back to January 2024. Until it finishes, months that have not been downloaded yet look the same as months without readings: null means and 0% coverage. Wait for `pass finished` before relying on older dates.
 
 On my machine, the first chart appeared after about 22 seconds with Docker's build cache available. Downloading the full history took about five minutes. Both depend on AEMET's response times.
 
@@ -58,40 +58,94 @@ Raw queries return the observations stored in the database.
 
 A valid query with no observations returns `200`. Invalid parameters return `422`. If PostgreSQL is unavailable, the service returns `503` with a `Retry-After` header.
 
-## How updates work
+## Architecture
+
+`AEMET → synchronizer → PostgreSQL → API → clients`
 
 Client requests read PostgreSQL. Only the synchronizer contacts AEMET, so repeated queries generate no additional traffic to the provider. Stored observations remain available during an AEMET outage.
 
-The synchronizer downloads one station and month at a time. Each download is saved in a transaction. A PostgreSQL advisory lock prevents overlapping runs.
+The synchronizer downloads one station and month at a time and saves each download in a transaction. It makes one pass and exits. Docker Compose runs a pass at start-up and another at every even hour in UTC. A PostgreSQL advisory lock prevents overlapping passes. If a pass dies halfway, the next one continues with the missing months.
 
-Each run makes one pass and exits. Docker Compose runs one at start-up and, after each pass, waits until the next even hour in UTC. To retry pending downloads without waiting, run `docker compose exec sync python -m weather.sync`.
+AEMET can correct old readings, so months are downloaded again. The older the month, the longer the wait:
 
-The synchronizer retries temporary failures, pauses on rate limits and logs each committed window. Whatever still fails is left for the next pass.
+| Month | Downloaded again |
+|---|---|
+| Current | Every 2 hours |
+| Previous | Every 12 hours |
+| Ended less than 90 days ago | Every day if incomplete, every 7 days if complete |
+| Older | Every 7 days if incomplete, every 30 days if complete |
 
-[The architecture notes](docs/architecture.md) explain the design and the options I rejected.
+AEMET allows 40 requests per minute and each download takes two, so the synchronizer waits three seconds before each one. It retries temporary failures up to four times and pauses for a minute on a rate limit. After three months in a row without an answer it ends the pass. A failed download never deletes stored data.
 
-## Deployment
+Datetimes are stored in UTC. PostgreSQL groups them by Madrid hours, days and months, so the result does not depend on the server's time zone.
+
+To retry pending downloads without waiting, run `docker compose exec sync python -m weather.sync`.
+
+## Deploying to Azure
 
 I have only run the project with Docker Compose. On Azure I would use:
 
 | Component | Service |
 |---|---|
-| API | Container Apps, with several replicas |
+| API | Container Apps, with at least two replicas |
 | Synchronizer | Container Apps scheduled job, `0 */2 * * *` in UTC |
 | Database | Azure Database for PostgreSQL |
 | Frontend | Container Apps, after changing the resolver and API address in `nginx.conf` |
-| Logs | Azure Monitor |
+| Images | Azure Container Registry |
+| AEMET key and database password | Key Vault, read with a managed identity |
+| Logs and alerts | Azure Monitor |
+
+Container Apps includes a load balancer that spreads requests across the API replicas and stops sending traffic to those that fail their readiness check. The API keeps no state between requests, so any replica can answer. Each replica opens up to 10 connections to PostgreSQL, which limits how many replicas to allow.
 
 The API and the synchronizer share an image and only the command changes. The scheduled job replaces the loop in `compose.yaml`, with no changes to the Python code.
 
-## Not implemented
+The synchronizer needs a direct connection to PostgreSQL. The advisory lock does not work through PgBouncer in transaction mode.
+
+## CI/CD
+
+I have not set up a pipeline. I would use GitHub Actions. Each push would run Ruff, the tests against a PostgreSQL container and the frontend build. The tests simulate AEMET, so CI needs no API key.
+
+After those checks pass on `main`, a second job would build the images, push them to the registry and update the API, the scheduled job and the frontend.
+
+## Observability
+
+The API and the synchronizer write JSON logs to standard output.
+
+- Each request logs its parameters, status, duration and number of rows. The client receives the same `request_id` in the `X-Request-ID` header.
+- Each download logs the station, month, attempt, duration and number of rows.
+- Each pass logs how many months were pending, saved and failed.
+- When AEMET changes a stored reading, the log includes the row before and after.
+
+`/health/live` checks the process and `/health/ready` also checks PostgreSQL. On Azure they would be the liveness and readiness probes.
+
+I would start with three alerts:
+
+- Repeated 5xx responses.
+- Four hours without a `pass finished` with `"ok": true`. A stopped synchronizer cannot report itself.
+- Any `invalid credentials`, because no download works until someone changes the key.
+
+## Loading a longer history
+
+The archive starts in January 2024 so that the project is quick to try. AEMET has readings from February 1988 for Juan Carlos I and February 2005 for Gabriel de Castilla.
+
+I also tested it from January 2015:
+
+| | From 2024 | From 2015 |
+|---|---|---|
+| Downloads | 72 | 288 |
+| First load | 5 minutes | 20 minutes |
+| Raw query, all dates and both stations | 22 MB | 110 MB |
+| Peak API memory | 343 MB | 1.5 GB |
+
+The start date is `AEMET_ANTARTIDA_FIRST_MONTH` in `config.py`, and the frontend has its own minimum date in `index.html`. Loading from 1988 would take about an hour, so on Azure I would run it once as a manual job with a longer timeout.
+
+The API builds each response in memory. Before loading more years I would paginate raw queries or limit their range.
+
+## Possible improvements
 
 - Authentication and a request limit per client. Both are needed before exposing the API outside a private network.
-- Alerts. The first two would be for repeated 5xx responses and for two cycles without a successful pass.
-- Pagination. A raw query over the full history returns every row in one response.
-- Station names read from `nombre`. They are fixed in `datasets.py` with the values AEMET sends today.
 - Schema migrations. `schema.sql` only runs on an empty database.
-- Continuous integration and frontend tests.
+- Frontend tests. The build only checks types.
 
 ## Development
 
