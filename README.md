@@ -6,7 +6,7 @@ The project includes a FastAPI service, a PostgreSQL database, a synchronizer an
 
 ## Run locally
 
-You need Docker Compose and an [AEMET OpenData API key](https://opendata.aemet.es/centrodedescargas/inicio). Register for the key with a personal email address, because AEMET has blocked corporate ones.
+You need Docker Compose and an [AEMET OpenData API key](https://opendata.aemet.es/centrodedescargas/inicio).
 
 1. Copy `.env.example` to `.env` with `cp -n .env.example .env`.
 2. Set `AEMET_API_KEY` in `.env`.
@@ -75,7 +75,7 @@ AEMET can correct old readings, so months are downloaded again. The older the mo
 | Ended less than 90 days ago | Every day if incomplete, every 7 days if complete |
 | Older | Every 7 days if incomplete, every 30 days if complete |
 
-AEMET allows 40 requests per minute and each download takes two, so the synchronizer waits three seconds before each one. It tries each download up to four times and pauses for a minute on a rate limit. After three months in a row without an answer it ends the pass. A failed download never deletes stored data.
+AEMET allows 40 requests per minute and each download takes two, so the synchronizer waits three seconds before each one. It tries each download up to four times and pauses for a minute on a rate limit. After three months in a row without an answer it ends the pass.
 
 Datetimes are stored in UTC. PostgreSQL groups them by Madrid hours, days and months, so the result does not depend on the server's time zone.
 
@@ -98,8 +98,6 @@ I have only run the project with Docker Compose. On Azure I would use:
 Container Apps includes a load balancer that spreads requests across the API replicas and stops sending traffic to those that fail their readiness check. The API keeps no state between requests, so any replica can answer. Each replica opens up to 10 connections to PostgreSQL, which limits how many replicas to allow.
 
 The API and the synchronizer share an image and only the command changes. The scheduled job replaces the loop in `compose.yaml`, with no changes to the Python code.
-
-The synchronizer needs a direct connection to PostgreSQL. The advisory lock does not work through PgBouncer in transaction mode.
 
 ## CI/CD
 
