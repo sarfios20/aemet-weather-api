@@ -97,6 +97,8 @@ I have only run the project with Docker Compose. On Azure I would use:
 
 Container Apps includes a load balancer that spreads requests across the API replicas and stops sending traffic to those that fail their readiness check. The API keeps no state between requests, so any replica can answer. Each replica opens up to 10 connections to PostgreSQL, which limits how many replicas to allow.
 
+The API has no authentication. I assumed that only Axpo's internal teams would use it, so on Azure I would make it reachable only from the private network.
+
 The API and the synchronizer share an image and only the command changes. The scheduled job replaces the loop in `compose.yaml`, with no changes to the Python code.
 
 ## CI/CD
@@ -132,7 +134,6 @@ The API builds each response in memory. Before loading more years I would pagina
 
 ## Possible improvements
 
-- Authentication and a request limit per client. Both are needed before exposing the API outside a private network.
 - Schema migrations. `schema.sql` only runs on an empty database.
 - Frontend tests. The build only checks types.
 
