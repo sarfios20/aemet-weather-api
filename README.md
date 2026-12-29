@@ -75,7 +75,7 @@ AEMET can correct old readings, so months are downloaded again. The older the mo
 | Ended less than 90 days ago | Every day if incomplete, every 7 days if complete |
 | Older | Every 7 days if incomplete, every 30 days if complete |
 
-AEMET allows 40 requests per minute and each download takes two, so the synchronizer waits three seconds before each one. It retries temporary failures up to four times and pauses for a minute on a rate limit. After three months in a row without an answer it ends the pass. A failed download never deletes stored data.
+AEMET allows 40 requests per minute and each download takes two, so the synchronizer waits three seconds before each one. It tries each download up to four times and pauses for a minute on a rate limit. After three months in a row without an answer it ends the pass. A failed download never deletes stored data.
 
 Datetimes are stored in UTC. PostgreSQL groups them by Madrid hours, days and months, so the result does not depend on the server's time zone.
 
@@ -114,7 +114,7 @@ The API and the synchronizer write JSON logs to standard output.
 - Each request logs its parameters, status, duration and number of rows. The client receives the same `request_id` in the `X-Request-ID` header.
 - Each download logs the station, month, attempt, duration and number of rows.
 - Each pass logs how many months were pending, saved and failed.
-- When AEMET changes a stored reading, the log includes the row before and after.
+- When AEMET changes stored readings, the log says how many and shows one of them before and after.
 
 `/health/live` checks the process and `/health/ready` also checks PostgreSQL. On Azure they would be the liveness and readiness probes.
 
