@@ -75,6 +75,8 @@ AEMET can correct old readings, so months are downloaded again. The older the mo
 | Ended less than 90 days ago | Every day if incomplete, every 7 days if complete |
 | Older | Every 7 days if incomplete, every 30 days if complete |
 
+If AEMET stops sending a stored reading, it is kept and logged, because the response may be incomplete.
+
 AEMET allows 40 requests per minute and each download takes two, so the synchronizer waits three seconds before each one. It tries each download up to four times and pauses for a minute on a rate limit. After three months in a row without an answer it ends the pass.
 
 Datetimes are stored in UTC. PostgreSQL groups them by Madrid hours, days and months, so the result does not depend on the server's time zone.
