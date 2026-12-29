@@ -119,21 +119,12 @@ The API and the synchronizer write JSON logs to standard output.
 I would start with three alerts:
 
 - Repeated 5xx responses.
-- Four hours without a `pass finished` with `"ok": true`. A stopped synchronizer cannot report itself.
-- Any `invalid credentials`, because no download works until someone changes the key.
+- Four hours without a `pass finished` with `"ok": true`.
+- Any `invalid credentials`.
 
 ## Loading a longer history
 
 The archive starts in January 2024 so that the project is quick to try. AEMET has readings from February 1988 for Juan Carlos I and February 2005 for Gabriel de Castilla.
-
-I also tested it from January 2015:
-
-| | From 2024 | From 2015 |
-|---|---|---|
-| Downloads | 72 | 288 |
-| First load | 5 minutes | 20 minutes |
-| Raw query, all dates and both stations | 22 MB | 110 MB |
-| Peak API memory | 343 MB | 1.5 GB |
 
 The start date is `AEMET_ANTARTIDA_FIRST_MONTH` in `config.py`, and the frontend has its own minimum date in `index.html`. Loading from 1988 would take about an hour, so on Azure I would run it once as a manual job with a longer timeout.
 
