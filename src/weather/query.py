@@ -112,4 +112,6 @@ def _validate_range(start: datetime, end: datetime) -> None:
         raise InvalidQuery("start must be before end")
     first = config.AEMET_ANTARTIDA_FIRST_MONTH
     if start < first:
-        raise InvalidQuery(f"there is no data before {first.isoformat()}")
+        raise InvalidQuery(
+            f"start cannot be before {first.isoformat()}, when this archive begins"
+        )

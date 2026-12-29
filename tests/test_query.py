@@ -121,10 +121,10 @@ def test_long_ranges_are_accepted_for_every_aggregation(
     query("2024-01-01T00:00:00", "2035-01-01T00:00:00", aggregation=aggregation)
 
 
-def test_data_starts_with_2024_in_madrid() -> None:
+def test_the_archive_starts_with_2024_in_madrid() -> None:
     query("2024-01-01T00:00:00", "2024-01-02T00:00:00")
 
-    with pytest.raises(InvalidQuery, match="no data before 2024-01-01T00:00:00"):
+    with pytest.raises(InvalidQuery, match="cannot be before 2024-01-01T00:00:00"):
         query("2023-12-31T23:59:59", "2024-01-02T00:00:00")
 
 

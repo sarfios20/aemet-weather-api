@@ -7,7 +7,10 @@ from zoneinfo import ZoneInfo
 # every datetime is in UTC.
 LOCAL_TIME_ZONE = ZoneInfo("Europe/Madrid")
 
-# Antarctic data is loaded from this month onwards.
+# Antarctic data is loaded from this month onwards. AEMET has older readings: since
+# February 1988 for Juan Carlos I and February 2005 for Gabriel de Castilla. An
+# earlier month makes the first load longer. Keep the minimum dates in
+# frontend/index.html in step.
 AEMET_ANTARTIDA_FIRST_MONTH = datetime(2024, 1, 1, tzinfo=LOCAL_TIME_ZONE)
 
 # On an empty database, load the month shown in the explorer and API examples first.
